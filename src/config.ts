@@ -94,8 +94,10 @@ const stringList = (value: unknown, field: string): string[] | undefined => {
 
 /** Parses and validates a config object. Unknown keys are an error, so a typo does not silently weaken the sandbox. */
 export function parse(raw: unknown, source?: string): Config {
-  const input = (raw ?? {}) as Record<string, unknown>
-  if (typeof input !== "object" || Array.isArray(input)) throw new Error("opencode-any-sandbox: config must be an object")
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error("opencode-any-sandbox: config must be a JSON object")
+  const input = raw as Record<string, unknown>
+  // null is not "use the default": a key that is present must hold a valid value.
+  for (const [key, value] of Object.entries(input)) if (value === null) throw new Error(`opencode-any-sandbox: "${key}" cannot be null; remove the key to use its default`)
   const known = new Set(["$schema", "engine", "mode", "bin", "write", "denyRead", "extraDenyRead", "denyWrite", "allowDomains", "network", "engineArgs"])
   for (const key of Object.keys(input)) if (!known.has(key)) throw new Error(`opencode-any-sandbox: unknown config key "${key}"`)
   const engine = input.engine ?? "tartaros"
@@ -137,7 +139,17 @@ export async function load(env: NodeJS.ProcessEnv = process.env): Promise<Config
     text = await readFile(file, "utf8")
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return parse({})
-    throw error
+    throw new Error(`cannot read ${file}: ${(error as Error).message}`)
   }
-  return parse(JSON.parse(text), file)
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON (comments are not allowed): ${(error as Error).message}`)
+  }
+  try {
+    return parse(raw, file)
+  } catch (error) {
+    throw new Error(`${file}: ${(error as Error).message.replace(/^opencode-any-sandbox: /, "")}`)
+  }
 }

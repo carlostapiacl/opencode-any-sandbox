@@ -33,19 +33,31 @@ The config lives only in `~/.config/opencode-any-sandbox/config.json` (`$XDG_CON
 and OpenCode plugin options are ignored on purpose: a repository cannot turn the sandbox off or widen it. Unknown keys
 are an error, and an invalid file blocks every command.
 
-```jsonc
+```json
 {
-  "engine": "tartaros",               // or "srt"
-  "mode": "enforce",                  // "permissive" runs unconfined, with a warning, when the engine fails
-  "bin": "/usr/local/bin/tartaros",   // default: found on PATH
-  "write": ["~/.cache/go-build"],     // extra writable directories
-  "extraDenyRead": ["~/work/secrets"],// added to the default deny list ("denyRead" replaces it)
-  "denyWrite": [],                    // extra paths inside a writable directory
-  "allowDomains": ["registry.npmjs.org", "github.com"],
-  "network": "none",                  // "all" opens the network (tartaros only)
-  "engineArgs": []                    // passed to the engine as is, before the command
+  "engine": "tartaros",
+  "mode": "enforce",
+  "write": ["~/.cache/go-build"],
+  "extraDenyRead": ["~/work/secrets"],
+  "allowDomains": ["registry.npmjs.org", "github.com"]
 }
 ```
+
+The file is plain JSON, without comments. Every key is optional:
+
+| key | default | what it does |
+|---|---|---|
+| `engine` | `"tartaros"` | `"tartaros"` or `"srt"` |
+| `mode` | `"enforce"` | `"permissive"` runs commands unconfined, and says so to the model, when the engine fails |
+| `bin` | found on `PATH` | absolute path to the engine |
+| `write` | `[]` | extra writable directories; one that holds this config is refused |
+| `extraDenyRead` | `[]` | added to the default deny list (`denyRead` replaces it) |
+| `denyWrite` | `[]` | extra paths inside a writable directory |
+| `allowDomains` | `[]` | domains the commands can reach |
+| `network` | `"none"` | `"all"` opens the network (tartaros only) |
+| `engineArgs` | `[]` | passed to the engine as is, before the command |
+
+When something fails, the startup log and the shell tool say which file, which step and why.
 
 ## Engines
 
@@ -63,7 +75,7 @@ depend on what each engine protects by default.
 ## What I measured
 
 On 2026-11-30, with OpenCode 2.4.2 and a real agent session (`opencode run --auto`, a free model), in a throwaway
-project. Transcripts in [`evidence/2026-11-30/`](evidence/2026-11-30/).
+project. Transcripts in [`evidence/2026-11-30/`](https://github.com/carlostapiacl/opencode-any-sandbox/tree/main/evidence/2026-11-30).
 
 | what the agent tried | no plugin | tartaros | srt |
 |---|---|---|---|
@@ -74,8 +86,9 @@ project. Transcripts in [`evidence/2026-11-30/`](evidence/2026-11-30/).
 | reach `https://example.com` | done | no network | no network |
 | write `../escape.txt`, outside the project | done | denied | denied |
 
-`npm test` drives the plugin the way OpenCode does and runs every case through both engines for real. It passes 10 of
-10 on macOS 15 (tartaros alpha.18, srt 0.0.83) and on Linux 7.1 (Kali; tartaros alpha.27, srt 0.0.83).
+`npm test` drives the plugin the way OpenCode does and runs every case through both engines for real, plus the
+failure paths (no engine, no temp directory, a broken config). It passes 15 of 15 on macOS 15 (tartaros alpha.18,
+srt 0.0.83) and on Linux 7.1 (Kali; tartaros alpha.27, srt 0.0.83).
 
 ## Limits
 

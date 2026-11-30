@@ -12,7 +12,7 @@ const have = (bin) => spawnSync("/bin/sh", ["-c", `command -v ${bin}`]).status =
 // Same rule as packages/core/src/shell/select.ts args().
 const shellArgs = (file, command) => (path.basename(file) === "zsh" ? ["+o", "nomatch", "-c", command] : ["-c", command])
 
-async function harness(engine, extra = {}) {
+async function harness(engine, extra = {}, { raw, tmpdir } = {}) {
   const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "oas-home-")))
   const project = path.join(home, "project")
   mkdirSync(project)
@@ -23,7 +23,7 @@ async function harness(engine, extra = {}) {
   const secret = path.join(home, "secret")
   mkdirSync(secret)
   writeFileSync(path.join(secret, "key"), "SENTINEL-SECRET\n")
-  writeFileSync(path.join(xdg, "opencode-any-sandbox", "config.json"), JSON.stringify({ engine, extraDenyRead: [secret], ...extra }))
+  writeFileSync(path.join(xdg, "opencode-any-sandbox", "config.json"), raw ?? JSON.stringify({ engine, extraDenyRead: [secret], ...(typeof extra === "function" ? extra({ xdg }) : extra) }))
   process.env.XDG_CONFIG_HOME = xdg
   const hooks = {}
   const tools = { shell: { description: "Execute a shell command.", execute: async (input) => hooks.run(input) } }
@@ -40,7 +40,14 @@ async function harness(engine, extra = {}) {
     const result = spawnSync(invocation.shell, shellArgs(shell, command), { cwd: project, env: invocation.env, encoding: "utf8" })
     return { status: result.status, out: (result.stdout + result.stderr).trim() }
   }
-  const cleanup = await plugin.setup(ctx)
+  const saved = process.env.TMPDIR
+  if (tmpdir) process.env.TMPDIR = tmpdir
+  let cleanup
+  try {
+    cleanup = await plugin.setup(ctx)
+  } finally {
+    if (tmpdir) saved === undefined ? delete process.env.TMPDIR : (process.env.TMPDIR = saved)
+  }
   const sh = (command, shell) => tools.shell.execute({ command, shell }, { id: "call" })
   return { project, home, hooks, tools, sh, cleanup }
 }
@@ -105,6 +112,11 @@ test("file tools cannot write protected paths", async () => {
     assert.equal(verdict(`${h.project}/.git/hooks/*`), "deny")
     assert.equal(verdict(path.join(process.env.XDG_CONFIG_HOME, "opencode-any-sandbox", "config.json")), "deny")
     assert.equal(verdict(`${h.project}/src/main.ts`), "allow")
+    // OpenCode makes paths relative to the session's cwd, which may be a subdirectory or the protected one itself.
+    assert.equal(verdict("../.opencode/plugin.js"), "deny")
+    assert.equal(verdict("../../.git/hooks/pre-commit"), "deny")
+    assert.equal(verdict("pkg/opencode.json"), "deny")
+    assert.equal(verdict("src/main.ts"), "allow")
     const read = { action: "read", resources: [`${h.project}/.claude/x`], effect: "allow" }
     h.hooks.evaluate(read)
     assert.equal(read.effect, "allow")
@@ -146,4 +158,46 @@ test("resourcePath reads OpenCode's resource forms", () => {
   assert.equal(resourcePath("wrk_1:/a/b.txt", "/p"), "/a/b.txt")
   assert.equal(resourcePath("src/x.ts", "/p"), "/p/src/x.ts")
   assert.equal(resourcePath("*", "/p"), undefined)
+})
+
+test("a temp directory that cannot be created still blocks commands", async () => {
+  const h = await harness("tartaros", {}, { tmpdir: "/dev/null/nope" })
+  assert.ok(h.hooks.before && h.hooks.evaluate, "hooks must be registered even when setup fails")
+  await assert.rejects(h.sh("echo hi"), /creating its temp directories.*Command blocked/)
+  const event = { action: "edit", resources: [".claude/skills/x/SKILL.md"], effect: "allow" }
+  h.hooks.evaluate(event)
+  assert.equal(event.effect, "deny")
+})
+
+test("config errors name the file and the problem", async () => {
+  let h = await harness("tartaros", {}, { raw: '{ // comment\n "engine": "srt" }' })
+  await assert.rejects(h.sh("echo hi"), /config\.json is not valid JSON \(comments are not allowed\).*Command blocked/)
+  h = await harness("tartaros", { mode: null })
+  await assert.rejects(h.sh("echo hi"), /"mode" cannot be null/)
+  h = await harness("tartaros", {}, { raw: "null" })
+  await assert.rejects(h.sh("echo hi"), /must be a JSON object/)
+})
+
+test("a writable directory that holds the plugin config is refused", async () => {
+  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  if (!engine) return
+  const h = await harness(engine, ({ xdg }) => ({ write: [xdg] }))
+  await assert.rejects(h.sh("echo hi"), /contains .*opencode-any-sandbox.*Command blocked/)
+})
+
+test("permissive mode tells the model the shell is not sandboxed", async () => {
+  const h = await harness("tartaros", { bin: "/nonexistent/tartaros", mode: "permissive" })
+  assert.match(h.tools.shell.description, /WITHOUT a sandbox/)
+})
+
+test("two first commands at once share one launcher", async () => {
+  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  if (!engine) return
+  const h = await harness(engine)
+  try {
+    const runs = await Promise.all(Array.from({ length: 6 }, (_, i) => h.sh(`echo run-${i}`)))
+    runs.forEach((r, i) => assert.equal(r.out, `run-${i}`, r.out))
+  } finally {
+    await h.cleanup?.()
+  }
 })
