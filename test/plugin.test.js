@@ -328,3 +328,50 @@ test("when the engine fails, the configured denyWrite still holds for file tools
   await h.hooks.evaluate(event)
   assert.equal(event.effect, "deny")
 })
+
+test("a user's shell during an agent call is left alone; the agent's command is still confined", async () => {
+  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  if (!engine) return
+  const h = await harness(engine)
+  try {
+    let release
+    const gate = new Promise((resolve) => (release = resolve))
+    const run = h.hooks.run
+    h.hooks.run = async () => gate
+    const pending = h.tools.shell.execute({ command: "sleep 1" }, { id: "call", sessionID: "ses_1" })
+    // Shells created outside the tool's async context, while the agent's call runs.
+    const user = { command: "ls", cwd: h.project, timeout: 0, shell: "/bin/zsh", env: {} }
+    await h.hooks.before(user)
+    assert.equal(user.shell, "/bin/zsh", "a different command is not the agent's")
+    const agent = { command: "sleep 1", cwd: h.project, timeout: 0, shell: "/bin/zsh", env: {} }
+    await h.hooks.before(agent)
+    assert.notEqual(agent.shell, "/bin/zsh", "the agent's own command is confined even without its context")
+    release()
+    await pending
+    h.hooks.run = run
+  } finally {
+    await h.cleanup?.()
+  }
+})
+
+test("an engine installed after startup is picked up without restarting", async () => {
+  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  if (!engine) return
+  const real = realpathSync(execFileSync("/bin/sh", ["-c", `command -v ${engine}`], { encoding: "utf8" }).trim())
+  const later = path.join(realpathSync(mkdtempSync(path.join(os.tmpdir(), "oas-bin-"))), engine)
+  const h = await harness(engine, { bin: later })
+  const now = Date.now
+  try {
+    await assert.rejects(h.sh("echo hi"), /Command blocked/)
+    symlinkSync(real, later)
+    // Still within 30 s of the last try: no new attempt yet.
+    await assert.rejects(h.sh("echo hi"), /Command blocked/)
+    Date.now = () => now() + 31_000
+    const r = await h.sh("echo recovered")
+    assert.equal(r.out, "recovered")
+    assert.equal((await h.hooks.rpc.handlers.status()).state, "on")
+  } finally {
+    Date.now = now
+    await h.cleanup?.()
+  }
+})

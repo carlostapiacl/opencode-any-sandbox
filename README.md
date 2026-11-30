@@ -4,7 +4,7 @@
 [![OpenCode V2](https://img.shields.io/badge/OpenCode-V2%20%E2%89%A5%202.2.6-black)](https://opencode.ai)
 [![Engines](https://img.shields.io/badge/engines-tartaros%20%7C%20srt-6B7BFF)](#engines)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey)](#engines)
-[![Tests](https://img.shields.io/badge/tests-23%2F23%20on%20macOS-brightgreen)](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md)
+[![Tests](https://img.shields.io/badge/tests-25%2F25%20on%20macOS%20and%20Linux-brightgreen)](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md)
 
 An [OpenCode](https://opencode.ai) plugin that runs the agent's shell commands inside the sandbox you choose:
 [tartaros](https://github.com/carlostapiacl/tartaros) or Anthropic's
@@ -49,7 +49,8 @@ running command shows in that command's output. Here the agent is asked to plant
 
 ![OpenCode with the plugin: the prompt bar shows "sandbox: tartaros · no network", /sandbox opens the status dialog, and a write to .claude/skills is blocked with a toast](https://raw.githubusercontent.com/carlostapiacl/opencode-any-sandbox/main/docs/demo.gif)
 
-If the sandbox cannot start, commands are blocked, the bar turns red and the shell tool says why. Measurements and tests:
+If the sandbox cannot start, commands are blocked, the bar turns red and the shell tool says why. Install the engine or
+fix the config and the next command picks it up, without restarting OpenCode. Measurements and tests:
 [evidence](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md).
 
 ## Config
@@ -94,6 +95,7 @@ Windows is next. Today commands are blocked there.
 
 - Only the shell tool is confined. MCP servers, formatters, LSPs and your own terminal run as before.
 - A plugin that rewrites the same shell invocation after this one could undo it.
+- OpenCode's experimental remote machines are not supported yet.
 
 ## How it works
 

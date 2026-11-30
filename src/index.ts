@@ -38,7 +38,10 @@ export interface Context {
   readonly location: { readonly directory: string }
   readonly shell: { hook(name: "create.before", cb: (event: ShellCreateBefore) => Promise<void> | void): Promise<unknown> }
   readonly permission: { hook(name: "evaluate", cb: (event: PermissionEvaluation) => Promise<void> | void): Promise<unknown> }
-  readonly tool: { transform(cb: (editor: { update(name: string, fn: (tool: ToolValue) => void): void }) => void): Promise<unknown> }
+  readonly tool: {
+    transform(cb: (editor: { update(name: string, fn: (tool: ToolValue) => void): void }) => void): Promise<unknown>
+    reload?(): Promise<void>
+  }
   /** Absent in hosts without RPC: the TUI part then has nothing to show, and the sandbox works the same. */
   readonly rpc?: {
     register(
@@ -160,12 +163,33 @@ function describe(state: State & { ok: true }) {
 export const plugin = {
   id: ID,
   async setup(ctx: Context) {
-    const state = await prepare(ctx.location.directory)
-    if (state.ok) log(`shell commands run inside ${state.engine.name} (${state.engine.executable})`)
-    else log(state.mode === "enforce" ? `${state.reason}; shell commands are blocked` : `${state.reason}; shell commands run unconfined`)
+    const announce = (current: State) => {
+      if (current.ok) log(`shell commands run inside ${current.engine.name} (${current.engine.executable})`)
+      else log(current.mode === "enforce" ? `${current.reason}; shell commands are blocked` : `${current.reason}; shell commands run unconfined`)
+    }
+    let state = await prepare(ctx.location.directory)
+    announce(state)
+    // A failed start is tried again, at most every 30 s, when a command or the TUI needs the sandbox: installing the
+    // engine or fixing the config then works without restarting OpenCode.
+    const current = () => state
+    let lastTry = Date.now()
+    let retrying: Promise<void> | undefined
+    const recover = async () => {
+      if (state.ok || process.platform === "win32" || Date.now() - lastTry < 30_000) return
+      retrying ??= (async () => {
+        lastTry = Date.now()
+        const next = await prepare(ctx.location.directory)
+        if (next.ok || next.reason !== (state.ok ? "" : state.reason)) announce(next)
+        state = next
+        // The shell tool's description tells the model whether it is sandboxed: rebuild it.
+        if (next.ok) await ctx.tool.reload?.().catch(() => {})
+      })().finally(() => (retrying = undefined))
+      await retrying
+    }
 
     let blockedCount = 0
     const status = (): Status => {
+      const state = current()
       if (!state.ok) return { state: state.mode === "enforce" ? "blocked" : "off", engine: state.engine, reason: state.reason, blocked: blockedCount }
       const { policy, engine } = state
       return {
@@ -180,7 +204,12 @@ export const plugin = {
         blocked: blockedCount,
       }
     }
-    const rpc = await ctx.rpc?.register(STATUS, { status: async () => status() }).catch((error: Error) => {
+    const rpc = await ctx.rpc?.register(STATUS, {
+      status: async () => {
+        await recover()
+        return status()
+      },
+    }).catch((error: Error) => {
       log(`the status for the TUI is not available: ${error.message}`)
       return undefined
     })
@@ -189,10 +218,12 @@ export const plugin = {
       void rpc?.events.emit("blocked", event).catch(() => {})
     }
 
-    const calls = new AsyncLocalStorage<string | undefined>()
-    let active = 0
+    const calls = new AsyncLocalStorage<{ sessionID?: string }>()
+    // The commands of the agent's shell calls in progress, to recognize one whose async context got lost on the way.
+    const running = new Map<symbol, string>()
     const launchers = new Map<string, Promise<string>>()
     const writeLauncher = async (name: string) => {
+      const state = current()
       if (!state.ok) throw new Error("no sandbox")
       const file = path.join(state.privateDir, name)
       const partial = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}`
@@ -229,17 +260,21 @@ export const plugin = {
 
     await ctx.tool.transform((editor) => {
       editor.update("shell", (tool) => {
+        const state = current()
         if (state.ok) tool.description = (tool.description ?? "") + describe(state)
         else if (state.mode === "permissive")
           tool.description = (tool.description ?? "") + ` Shell commands run WITHOUT a sandbox (${ID}: ${state.reason}).`
         else tool.description = (tool.description ?? "") + ` Shell commands are blocked (${ID}: ${state.reason}).`
         const execute = tool.execute
         tool.execute = async (input, context) => {
-          active++
+          const key = Symbol()
+          const command = (input as { command?: unknown } | undefined)?.command
+          if (typeof command === "string") running.set(key, command)
           try {
-            return await calls.run(typeof context.sessionID === "string" ? context.sessionID : undefined, () => execute(input, context))
+            const sessionID = typeof context.sessionID === "string" ? context.sessionID : undefined
+            return await calls.run({ sessionID }, () => execute(input, context))
           } finally {
-            active--
+            running.delete(key)
           }
         }
       })
@@ -247,9 +282,13 @@ export const plugin = {
 
     await ctx.shell.hook("create.before", async (event) => {
       // Only the agent's shell tool is confined: the server's own commands and the user's terminals are not.
-      const sessionID = calls.getStore()
-      // A shell created while a tool call runs but outside its async context: treat it as the agent's.
-      if (sessionID === undefined && !active) return
+      const call = calls.getStore()
+      // Outside the tool's async context, a shell is the agent's only if it runs a command the agent is running now. A
+      // user's `!` command or the server's own shells are left alone; the agent's command is never let through.
+      if (!call && ![...running.values()].includes(event.command)) return
+      const sessionID = call?.sessionID
+      await recover()
+      const state = current()
       if (!state.ok) {
         if (state.mode === "enforce") {
           const message = `${ID}: ${state.reason}. Command blocked.`
@@ -269,14 +308,24 @@ export const plugin = {
     // The file tools run inside OpenCode, outside the sandbox. Without this, one `write` to a protected path would undo
     // what the sandbox protects: plant a skill or a git hook, or rewrite this plugin's config.
     const project = state.ok ? state.policy.project : await realTarget(path.resolve(ctx.location.directory))
-    const guarded = await Promise.all(
-      (state.ok
-        ? [...state.policy.denyWrite, configDirectory(), state.privateDir, state.engine.executable]
-        : [configDirectory(), ...state.denyWrite, ...PROTECTED_NAMES.map((name) => path.join(project, name))]
-      ).map(realTarget),
-    )
+    const guardedFor = new WeakMap<State, Promise<string[]>>()
+    const guardedNow = () => {
+      const state = current()
+      let list = guardedFor.get(state)
+      if (!list) {
+        list = Promise.all(
+          (state.ok
+            ? [...state.policy.denyWrite, configDirectory(), state.privateDir, state.engine.executable]
+            : [configDirectory(), ...state.denyWrite, ...PROTECTED_NAMES.map((name) => path.join(project, name))]
+          ).map(realTarget),
+        )
+        guardedFor.set(state, list)
+      }
+      return list
+    }
     // Both the path as written and where it really lands (a symlink inside the project can point at a protected place).
     const isGuarded = async (value: string) => {
+      const guarded = await guardedNow()
       if (guarded.some((root) => contains(root, value))) return true
       const real = await realTarget(value)
       return guarded.some((root) => contains(root, real))
@@ -334,6 +383,7 @@ export const plugin = {
     })
 
     return async () => {
+      const state = current()
       if (!state.ok) return
       await removeAll([state.privateDir, state.policy.scratch])
     }
