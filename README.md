@@ -43,14 +43,11 @@ Then install the engine: `npm i -g @carlostapiacl/tartaros` (the default) or `np
 
 ## In the TUI
 
-The prompt bar shows the engine and the network (`sandbox: tartaros · no network`). Each blocked command or file edit
-shows a toast:
+The prompt bar shows the engine and the network. `/sandbox` (also in `ctrl+p`) lists what the shell can write, read
+and reach, and each blocked command or file edit shows a toast. Here the agent is asked to plant a skill with the
+`write` tool:
 
-![The agent tries to plant a skill with the write tool: OpenCode shows "Sandbox blocked", and the prompt bar shows "sandbox: srt · no network"](https://raw.githubusercontent.com/carlostapiacl/opencode-any-sandbox/main/docs/tui-blocked.png)
-
-`/sandbox` (also in `ctrl+p`) lists what the shell can write, read and reach:
-
-![The /sandbox dialog: engine, network, writable places, read-only names and unreadable paths](https://raw.githubusercontent.com/carlostapiacl/opencode-any-sandbox/main/docs/tui-status.png)
+![OpenCode with the plugin: the prompt bar shows "sandbox: tartaros · no network", /sandbox opens the status dialog, and a write to .claude/skills is blocked with a toast](https://raw.githubusercontent.com/carlostapiacl/opencode-any-sandbox/main/docs/demo.gif)
 
 If the sandbox cannot start, commands are blocked, the bar turns red and the shell tool says why. Measurements and tests:
 [evidence](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md).

@@ -22,7 +22,8 @@ Transcripts: [no plugin](2026-11-30/opencode-e2e-control.txt), [tartaros](2026-1
 OpenCode 2.4.2 TUI with srt, the plugin loaded from this directory. The prompt bar showed `sandbox: srt · no network`;
 `/sandbox` opened the status dialog; asking the agent to create `.claude/skills/demo/SKILL.md` with the `write` tool
 showed the "Sandbox blocked" toast, the file was not created and the agent said why. Screen captures:
-[`tui-session.txt`](2026-11-30/tui-session.txt), and the images in [`docs/`](../docs/).
+[`tui-session.txt`](2026-11-30/tui-session.txt). The same flow with tartaros, recorded unedited in `/tmp/demo`:
+[`docs/demo.gif`](../docs/demo.gif).
 
 ## The test suite
 
