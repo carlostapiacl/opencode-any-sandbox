@@ -3,7 +3,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync, execFileSync } from "node:child_process"
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, realpathSync, readFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, realpathSync, readFileSync, symlinkSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { plugin, resourcePath } from "../dist/index.js"
@@ -26,12 +26,24 @@ async function harness(engine, extra = {}, { raw, tmpdir } = {}) {
   writeFileSync(path.join(xdg, "opencode-any-sandbox", "config.json"), raw ?? JSON.stringify({ engine, extraDenyRead: [secret], ...(typeof extra === "function" ? extra({ xdg }) : extra) }))
   process.env.XDG_CONFIG_HOME = xdg
   const hooks = {}
-  const tools = { shell: { description: "Execute a shell command.", execute: async (input) => hooks.run(input) } }
+  const tools = {
+    shell: { description: "Execute a shell command.", execute: async (input) => hooks.run(input) },
+    // Like OpenCode's `cd`: resolves against the current cwd and answers with the new one.
+    cd: { execute: async (input, context) => ({ output: { cwd: input.path === null ? null : path.resolve(hooks.cwd?.[context.sessionID] ?? project, input.path) } }) },
+  }
   const ctx = {
     location: { directory: project },
     shell: { hook: async (_name, cb) => (hooks.before = cb) },
     permission: { hook: async (_name, cb) => (hooks.evaluate = cb) },
-    tool: { transform: async (cb) => cb({ update: (name, fn) => fn(tools[name]) }) },
+    tool: {
+      transform: async (cb) =>
+        cb({
+          update: (name, fn) => {
+            if (!tools[name]) throw new Error(`no tool ${name}`)
+            fn(tools[name])
+          },
+        }),
+    },
     rpc: {
       register: async (definition, handlers) => {
         hooks.rpc = { definition, handlers, emitted: [] }
@@ -55,7 +67,7 @@ async function harness(engine, extra = {}, { raw, tmpdir } = {}) {
     if (tmpdir) saved === undefined ? delete process.env.TMPDIR : (process.env.TMPDIR = saved)
   }
   const sh = (command, shell) => tools.shell.execute({ command, shell }, { id: "call" })
-  return { project, home, hooks, tools, sh, cleanup }
+  return { project, home, hooks, tools, sh, cleanup, ctx }
 }
 
 for (const engine of ["tartaros", "srt"]) {
@@ -107,24 +119,24 @@ test("file tools cannot write protected paths", async () => {
   if (!engine) return
   const h = await harness(engine)
   try {
-    const verdict = (resource) => {
+    const verdict = async (resource) => {
       const event = { action: "edit", resources: [resource], effect: "allow" }
-      h.hooks.evaluate(event)
+      await h.hooks.evaluate(event)
       return event.effect
     }
-    assert.equal(verdict(`local:${h.project}/.claude/skills/x/SKILL.md`), "deny")
-    assert.equal(verdict(`${h.project}/opencode.jsonc`), "deny")
-    assert.equal(verdict(".agents/skills/x/SKILL.md"), "deny")
-    assert.equal(verdict(`${h.project}/.git/hooks/*`), "deny")
-    assert.equal(verdict(path.join(process.env.XDG_CONFIG_HOME, "opencode-any-sandbox", "config.json")), "deny")
-    assert.equal(verdict(`${h.project}/src/main.ts`), "allow")
+    assert.equal(await verdict(`local:${h.project}/.claude/skills/x/SKILL.md`), "deny")
+    assert.equal(await verdict(`${h.project}/opencode.jsonc`), "deny")
+    assert.equal(await verdict(".agents/skills/x/SKILL.md"), "deny")
+    assert.equal(await verdict(`${h.project}/.git/hooks/*`), "deny")
+    assert.equal(await verdict(path.join(process.env.XDG_CONFIG_HOME, "opencode-any-sandbox", "config.json")), "deny")
+    assert.equal(await verdict(`${h.project}/src/main.ts`), "allow")
     // OpenCode makes paths relative to the session's cwd, which may be a subdirectory or the protected one itself.
-    assert.equal(verdict("../.opencode/plugin.js"), "deny")
-    assert.equal(verdict("../../.git/hooks/pre-commit"), "deny")
-    assert.equal(verdict("pkg/opencode.json"), "deny")
-    assert.equal(verdict("src/main.ts"), "allow")
+    assert.equal(await verdict("../.opencode/plugin.js"), "deny")
+    assert.equal(await verdict("../../.git/hooks/pre-commit"), "deny")
+    assert.equal(await verdict("pkg/opencode.json"), "deny")
+    assert.equal(await verdict("src/main.ts"), "allow")
     const read = { action: "read", resources: [`${h.project}/.claude/x`], effect: "allow" }
-    h.hooks.evaluate(read)
+    await h.hooks.evaluate(read)
     assert.equal(read.effect, "allow")
   } finally {
     await h.cleanup?.()
@@ -171,7 +183,7 @@ test("a temp directory that cannot be created still blocks commands", async () =
   assert.ok(h.hooks.before && h.hooks.evaluate, "hooks must be registered even when setup fails")
   await assert.rejects(h.sh("echo hi"), /creating its temp directories.*Command blocked/)
   const event = { action: "edit", resources: [".claude/skills/x/SKILL.md"], effect: "allow" }
-  h.hooks.evaluate(event)
+  await h.hooks.evaluate(event)
   assert.equal(event.effect, "deny")
 })
 
@@ -220,7 +232,7 @@ test("the TUI gets the status and every block over RPC", async () => {
     assert.equal(status.network, "example.com")
     assert.ok(status.protected.some((item) => item.endsWith("/.claude")))
     const event = { sessionID: "ses_1", action: "edit", resources: [".claude/skills/x/SKILL.md"], effect: "allow" }
-    h.hooks.evaluate(event)
+    await h.hooks.evaluate(event)
     assert.deepEqual(h.hooks.rpc.emitted.map((item) => [item.name, item.data.kind, item.data.sessionID]), [["blocked", "edit", "ses_1"]])
     assert.equal((await h.hooks.rpc.handlers.status()).blocked, 1)
   } finally {
@@ -233,4 +245,86 @@ test("a blocked shell command is reported to the TUI", async () => {
   assert.equal((await h.hooks.rpc.handlers.status()).state, "blocked")
   await assert.rejects(h.sh("echo hi"), /Command blocked/)
   assert.equal(h.hooks.rpc.emitted[0]?.data.kind, "shell")
+})
+
+test("the cd tool cannot enter a protected place, and relative edits follow the session's cwd", async () => {
+  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  if (!engine) return
+  const h = await harness(engine)
+  try {
+    mkdirSync(path.join(h.project, ".opencode"))
+    mkdirSync(path.join(h.project, "src"))
+    const cd = (target) => h.tools.cd.execute({ path: target }, { id: "c", sessionID: "ses_1" })
+    await assert.rejects(cd(".opencode"), /protected/)
+    await assert.rejects(cd(".git/hooks"), /protected/)
+    await cd(".git")
+    const verdict = (resource) => {
+      const event = { sessionID: "ses_1", action: "edit", resources: [resource], effect: "allow" }
+      return Promise.resolve(h.hooks.evaluate(event)).then(() => event.effect)
+    }
+    // From inside .git, OpenCode names the hook "hooks/pre-commit": no protected name in it.
+    assert.equal(await verdict("hooks/pre-commit"), "deny")
+    assert.equal(await verdict("description"), "allow")
+  } finally {
+    await h.cleanup?.()
+  }
+})
+
+test("case and symlink aliases of a protected path are denied", async () => {
+  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  if (!engine) return
+  const h = await harness(engine)
+  try {
+    mkdirSync(path.join(h.project, ".opencode"))
+    symlinkSync(path.join(h.project, ".opencode"), path.join(h.project, "notes"))
+    const verdict = async (resource) => {
+      const event = { action: "edit", resources: [resource], effect: "allow" }
+      await h.hooks.evaluate(event)
+      return event.effect
+    }
+    assert.equal(await verdict("notes/guide.md"), "deny")
+    assert.equal(await verdict(`${h.project}/notes/guide.md`), "deny")
+    if (process.platform === "darwin") assert.equal(await verdict(".OPENCODE/notes.txt"), "deny")
+    assert.equal(await verdict("docs/guide.md"), "allow")
+  } finally {
+    await h.cleanup?.()
+  }
+})
+
+test("the private directory is compared in its canonical form", async () => {
+  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  if (!engine || realpathSync(os.tmpdir()) === os.tmpdir()) return
+  // os.tmpdir() is /var/folders/... on macOS and its canonical form /private/var/folders/...
+  const h = await harness(engine, { write: [os.tmpdir()] })
+  // The private directory (opencode-any-sandbox-XXXXXX) is caught, not only the config directory.
+  await assert.rejects(h.sh("echo hi"), /contains \S*opencode-any-sandbox-[A-Za-z0-9]{6}[,\s].*Command blocked/)
+})
+
+test("a writable directory inside the config directory is refused", async () => {
+  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  if (!engine) return
+  const h = await harness(engine, ({ xdg }) => {
+    mkdirSync(path.join(xdg, "opencode-any-sandbox", "cache"), { recursive: true })
+    return { write: [path.join(xdg, "opencode-any-sandbox", "cache")] }
+  })
+  await assert.rejects(h.sh("echo hi"), /is inside .*Command blocked/)
+})
+
+test("a config symlink to a missing file blocks instead of using the defaults", async () => {
+  const h = await harness("tartaros")
+  const file = path.join(process.env.XDG_CONFIG_HOME, "opencode-any-sandbox", "config.json")
+  const { rmSync } = await import("node:fs")
+  rmSync(file)
+  symlinkSync(path.join(h.home, "gone.json"), file)
+  await h.cleanup?.()
+  const again = await plugin.setup({ ...h.ctx })
+  await assert.rejects(h.sh("echo hi"), /points to a file that does not exist.*Command blocked/)
+  await again?.()
+})
+
+test("when the engine fails, the configured denyWrite still holds for file tools", async () => {
+  const h = await harness("tartaros", ({ xdg }) => ({ bin: "/nonexistent/tartaros", denyWrite: [path.join(path.dirname(xdg), "project", "data", "locked.json")] }))
+  const event = { action: "edit", resources: ["data/locked.json"], effect: "allow" }
+  await h.hooks.evaluate(event)
+  assert.equal(event.effect, "deny")
 })

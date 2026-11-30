@@ -7,6 +7,7 @@ const ID = "opencode-any-sandbox"
 
 function label(status) {
   if (!status) return "sandbox: ..."
+  if (status.state === "unknown") return "sandbox: status unavailable"
   if (status.state === "blocked") return `sandbox: ${status.engine} failed, commands blocked`
   if (status.state === "off") return `sandbox: off (${status.engine} failed)`
   const network = status.network === "none" ? "no network" : status.network === "open" ? "network open" : "allowlist"
@@ -14,7 +15,7 @@ function label(status) {
 }
 
 function details(status, format) {
-  if (!status) return "The server part of opencode-any-sandbox did not answer."
+  if (!status || status.state === "unknown") return "The server part of opencode-any-sandbox did not answer, so the current state is unknown."
   if (status.state !== "on") return `${label(status)}\n\n${status.reason ?? ""}`
   const place = (item) =>
     item === status.project ? "the project" : item === status.scratch ? "$TMPDIR" : format(item)
@@ -46,50 +47,89 @@ function details(status, format) {
 export default {
   id: ID,
   async setup(ctx) {
-    const location = ctx.location ?? ctx.data?.location?.default?.()
-    const options = location ? { location } : undefined
     const server = ctx.client.rpc(STATUS)
-    const [status, setStatus] = createSignal(undefined)
-    let warned = false
+    const fallback = () => (ctx.location ?? ctx.data?.location?.default?.())?.directory
+    // Each session belongs to a Location (a project directory) with its own sandbox: state is kept per directory.
+    const directoryOf = (sessionID) => (sessionID && ctx.data.session.get(sessionID)?.location?.directory) || fallback()
+    const visible = () => {
+      const route = ctx.ui.router.current()
+      return route.type === "session" ? directoryOf(route.sessionID) : fallback()
+    }
+    const states = new Map()
+    const entry = (directory) => {
+      let item = states.get(directory)
+      if (!item) {
+        const [get, set] = createSignal(undefined)
+        item = { get, set }
+        states.set(directory, item)
+        queueMicrotask(() => refresh(directory))
+      }
+      return item
+    }
+    let disposed = false
 
-    const refresh = async () => {
+    const refresh = async (directory) => {
+      if (!directory || disposed) return false
+      const item = entry(directory)
+      const before = item.get()?.state
       try {
-        const next = await server.status({}, options)
-        setStatus(next)
-        if (!warned && next.state !== "on") {
-          warned = true
+        const next = await server.status({}, { location: { directory } })
+        if (disposed) return false
+        item.set(next)
+        // Warn when the sandbox stops protecting this directory, not on every refresh.
+        if (next.state !== "on" && before !== next.state && directory === visible())
           ctx.ui.toast.show({
             variant: next.state === "blocked" ? "error" : "warning",
             title: "Sandbox",
             message: next.state === "blocked" ? `Shell commands are blocked: ${next.reason}` : `Shell commands run unconfined: ${next.reason}`,
           })
-        }
         return true
       } catch {
+        // Never keep showing a state that may no longer be true.
+        if (!disposed && item.get()) item.set({ state: "unknown" })
         return false
       }
     }
-    // The server may still be starting when the TUI loads: try again for a while.
-    let timer
-    const first = async (attempt = 0) => {
-      if (!(await refresh()) && attempt < 15) timer = setTimeout(() => first(attempt + 1), 2000)
+
+    let stopEvents = () => {}
+    const listen = () => {
+      stopEvents()
+      stopEvents = server.events.on("blocked", (event) => {
+        const directory = event.location?.directory
+        void refresh(directory)
+        // Only the project on screen: another project's blocks show when you open it, in its counter.
+        if (directory && directory !== visible()) return
+        ctx.ui.toast.show({ variant: "warning", title: "Sandbox blocked", message: event.data.message, sessionID: event.data.sessionID })
+      })
     }
+    listen()
+    // After the server restarts, subscribe again and ask again.
+    let stopConnected = () => {}
+    try {
+      stopConnected = ctx.data.on("server.connected", () => {
+        listen()
+        for (const directory of states.keys()) void refresh(directory)
+      })
+    } catch {}
+    const poll = setInterval(() => void refresh(visible()), 30_000)
 
-    const stop = server.events.on("blocked", (event) => {
-      ctx.ui.toast.show({ variant: "warning", title: "Sandbox blocked", message: event.data.message, sessionID: event.data.sessionID })
-      void refresh()
-    })
-
-    const color = () => {
+    const color = (state) => {
       const text = ctx.theme.text
-      const state = status()?.state
       if (state === "on") return text.feedback?.success?.base ?? text.muted
       if (state === "blocked") return text.feedback?.error?.base ?? text.base
       if (state === "off") return text.feedback?.warning?.base ?? text.base
       return text.faint ?? text.muted
     }
-    const badge = () => <text fg={color()}>{label(status())}</text>
-    const unclaim = ctx.ui.slot({ append: "prompt.footer.status", render: badge })
+    const unclaim = ctx.ui.slot({
+      append: "prompt.footer.status",
+      render: (input) => {
+        const status = () => {
+          const directory = directoryOf(input.sessionID)
+          return directory ? entry(directory).get() : undefined
+        }
+        return <text fg={color(status()?.state)}>{label(status())}</text>
+      },
+    })
 
     ctx.keymap.layer(() => ({
       mode: "global",
@@ -102,17 +142,23 @@ export default {
           palette: true,
           slash: { name: "sandbox" },
           run: async () => {
-            await refresh()
-            await ctx.ui.dialog.alert({ title: "Sandbox", message: details(status(), (value) => ctx.ui.format.path(value)) })
+            const directory = visible()
+            // Show this query's answer, not an older one.
+            const fresh = await refresh(directory)
+            const status = fresh ? entry(directory).get() : undefined
+            await ctx.ui.dialog.alert({ title: "Sandbox", message: details(status, (value) => ctx.ui.format.path(value)) })
           },
         },
       ],
     }))
 
-    await first()
+    const first = fallback()
+    if (first) await refresh(first)
     return () => {
-      clearTimeout(timer)
-      stop()
+      disposed = true
+      clearInterval(poll)
+      stopEvents()
+      stopConnected()
       unclaim()
     }
   },

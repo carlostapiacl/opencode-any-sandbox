@@ -1,10 +1,8 @@
-import { execFile } from "node:child_process"
+import { spawn } from "node:child_process"
 import { access, constants, realpath, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { promisify } from "node:util"
 import { PROTECTED_NAMES, configDirectory, type Config, type EngineName } from "./config.js"
 
-const run = promisify(execFile)
 
 /** What the sandbox must enforce for one OpenCode location. Paths are absolute and canonical. */
 export interface Policy {
@@ -87,10 +85,15 @@ export async function resolveExecutable(config: Config, env: NodeJS.ProcessEnv =
 export async function build(config: Config, executable: string, policy: Policy, privateDir: string): Promise<Engine> {
   // The engine, the launcher and the config live outside the sandbox. A writable root that holds any of them would
   // let one confined command rewrite the sandbox for every later one.
-  for (const item of [executable, privateDir, await canonical(configDirectory())]) {
+  const configDir = await canonical(configDirectory())
+  const configFile = await canonical(path.join(configDirectory(), "config.json"))
+  for (const item of [executable, privateDir, configDir, configFile]) {
     const holder = policy.writable.find((root) => contains(root, item))
     if (holder) throw new Error(`writable directory ${holder} contains ${item}, which must stay out of the sandbox's reach`)
   }
+  // Nor can a writable root sit inside the plugin's config directory.
+  const nested = policy.writable.find((root) => contains(configDir, root))
+  if (nested) throw new Error(`writable directory ${nested} is inside ${configDir}, which must stay out of the sandbox's reach`)
   if (config.engine === "tartaros") {
     const prefix = [executable, "run"]
     for (const item of policy.writable) prefix.push("--write", item)
@@ -125,28 +128,44 @@ export async function build(config: Config, executable: string, policy: Policy, 
   }
 }
 
-/** Runs `exit 0` through the engine. A sandbox that cannot start a trivial command will not start the agent's. */
+/**
+ * Runs `exit 0` through the engine. A sandbox that cannot start a trivial command will not start the agent's. The probe
+ * runs in its own process group, killed on timeout and after it exits, so no helper the engine started outlives it.
+ */
 export async function probe(engine: Engine, cwd: string) {
   const [file, ...args] = engine.prefix
-  // SIGKILL: an engine that ignores SIGTERM must not leave the plugin waiting forever.
-  let timer: NodeJS.Timeout | undefined
-  // A child the engine leaves behind can hold the pipes open after the kill: stop waiting anyway.
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${engine.name} did not finish "exit 0" within 20 s`)), 20_000)
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(file, [...args, "/bin/sh", "-c", "exit 0"], {
+      cwd,
+      env: { ...process.env, ...engine.env },
+      detached: true,
+      stdio: ["ignore", "ignore", "pipe"],
+    })
+    let stderr = ""
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < 4000) stderr += chunk.toString()
+    })
+    const killGroup = () => {
+      try {
+        if (child.pid) process.kill(-child.pid, "SIGKILL")
+      } catch {}
+    }
+    const timer = setTimeout(() => {
+      killGroup()
+      reject(new Error(`${engine.name} did not finish "exit 0" within 15 s`))
+    }, 15_000)
+    child.on("error", (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    // "exit", not "close": a helper holding the pipes open must not keep the plugin waiting.
+    child.on("exit", (code, signal) => {
+      clearTimeout(timer)
+      killGroup()
+      if (code === 0) return resolve()
+      reject(Object.assign(new Error(`${engine.name} exited with ${code ?? signal}`), { stderr }))
+    })
   })
-  try {
-    await Promise.race([
-      run(file, [...args, "/bin/sh", "-c", "exit 0"], {
-        cwd,
-        timeout: 15_000,
-        killSignal: "SIGKILL",
-        env: { ...process.env, ...engine.env },
-      }),
-      deadline,
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`

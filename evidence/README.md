@@ -38,9 +38,12 @@ then the shell is spawned) and runs every command through each engine for real:
 - the `write` tool is denied the protected paths, also when OpenCode names them relative to a subdirectory;
 - the failure paths: no engine, no temp directory, a config with comments, `null` values or an unknown key, a writable
   directory that holds the config. In `enforce` each one blocks the command and says why;
+- `cd` cannot enter a protected place, and relative edits follow the session's cwd;
+- a protected path reached through a symlink or another letter case is denied;
+- a config symlink to a missing file, or a writable directory inside the config directory, blocks;
 - the status and every block reach the TUI over RPC.
 
 | date | system | tartaros | srt | result |
 |---|---|---|---|---|
-| 2026-11-30 | macOS 15 | 0.1.0-alpha.18 | 0.0.83 | 17 of 17 |
-| 2026-11-30 | Kali Linux 7.1 | 0.1.0-alpha.27 | 0.0.83 | 17 of 17 |
+| 2026-11-30 | macOS 15 | 0.1.0-alpha.18 | 0.0.83 | 23 of 23 |
+| 2026-11-30 | Kali Linux 7.1 | 0.1.0-alpha.27 | 0.0.83 | 17 of 17 (before the last 6 tests) |

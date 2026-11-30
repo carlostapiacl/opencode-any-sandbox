@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
-import { access, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
+import { access, lstat, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { PROTECTED_NAMES, configDirectory, load, type Config } from "./config.js"
@@ -50,13 +50,32 @@ export interface Context {
 
 type State =
   | { ok: true; config: Config; policy: Policy; engine: Engine; privateDir: string }
-  | { ok: false; mode: "enforce" | "permissive"; engine: string; reason: string }
+  | { ok: false; mode: "enforce" | "permissive"; engine: string; reason: string; denyWrite: string[] }
 
 const log = (message: string) => console.warn(`[${ID}] ${message}`)
 
+// macOS and Windows volumes ignore case by default: `.OPENCODE` is `.opencode` there.
+const fold = process.platform === "darwin" || process.platform === "win32" ? (value: string) => value.toLowerCase() : (value: string) => value
+
 const contains = (root: string, target: string) => {
-  const relative = path.relative(root, target)
+  const relative = path.relative(fold(root), fold(target))
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
+}
+
+/** The real path of a file that may not exist yet: its deepest existing ancestor resolved, the rest appended. */
+async function realTarget(value: string) {
+  let current = value
+  const rest: string[] = []
+  for (;;) {
+    try {
+      return path.join(await realpath(current), ...rest)
+    } catch {
+      const parent = path.dirname(current)
+      if (parent === current) return value
+      rest.unshift(path.basename(current))
+      current = parent
+    }
+  }
 }
 
 const isRelative = (resource: string) => !/^[A-Za-z0-9_-]+:(?=\/)/.test(resource) && !path.isAbsolute(resource)
@@ -75,16 +94,17 @@ async function prepare(directory: string): Promise<State> {
     config = await load()
   } catch (error) {
     // A config that cannot be read cannot say "permissive": fail closed.
-    return { ok: false, mode: "enforce", engine: "none", reason: `invalid config: ${(error as Error).message}` }
+    return { ok: false, mode: "enforce", engine: "none", reason: `invalid config: ${(error as Error).message}`, denyWrite: [] }
   }
   // README promise: on Windows commands are blocked, whatever the mode.
-  if (process.platform === "win32") return { ok: false, mode: "enforce", engine: config.engine, reason: "Windows is not supported yet" }
+  if (process.platform === "win32") return { ok: false, mode: "enforce", engine: config.engine, reason: "Windows is not supported yet", denyWrite: config.denyWrite }
   const made: string[] = []
   let stage = "creating its temp directories"
   try {
-    const privateDir = await mkdtemp(path.join(os.tmpdir(), `${ID}-`))
+    // Canonical (/private/var/... on macOS), so the check that keeps them out of every writable root compares like with like.
+    const privateDir = await realpath(await mkdtemp(path.join(os.tmpdir(), `${ID}-`)))
     made.push(privateDir)
-    const scratch = await mkdtemp(path.join(os.tmpdir(), `${ID}-tmp-`))
+    const scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), `${ID}-tmp-`)))
     made.push(scratch)
     stage = "finding the engine"
     const executable = await resolveExecutable(config)
@@ -97,7 +117,13 @@ async function prepare(directory: string): Promise<State> {
   } catch (error) {
     await removeAll(made)
     const detail = (error as { stderr?: string }).stderr?.trim() || (error as Error).message
-    return { ok: false, mode: config.mode, engine: config.engine, reason: `${config.engine} failed while ${stage}: ${detail}` }
+    return {
+      ok: false,
+      mode: config.mode,
+      engine: config.engine,
+      reason: `${config.engine} failed while ${stage}: ${detail}`,
+      denyWrite: config.denyWrite,
+    }
   }
 }
 
@@ -108,9 +134,11 @@ async function removeAll(dirs: string[]) {
 
 /** Normalized path segments of a resource relative to some directory OpenCode chose (the session's cwd). */
 function touchesProtectedName(relative: string) {
-  const segments = path.normalize(relative).split(/[\\/]+/).filter((item) => item && item !== "." && item !== "..")
+  // A backslash is a separator only on Windows; elsewhere it is part of a file name.
+  const separators = process.platform === "win32" ? /[\\/]+/ : /\/+/
+  const segments = path.normalize(relative).split(separators).filter((item) => item && item !== "." && item !== "..").map(fold)
   return PROTECTED_NAMES.some((name) => {
-    const parts = name.split("/")
+    const parts = name.split("/").map(fold)
     for (let i = 0; i + parts.length <= segments.length; i++)
       if (parts.every((part, j) => segments[i + j] === part)) return true
     return false
@@ -164,34 +192,39 @@ export const plugin = {
     const calls = new AsyncLocalStorage<string | undefined>()
     let active = 0
     const launchers = new Map<string, Promise<string>>()
-    // One launcher per shell name, written once even when two first calls race, and rewritten if something removed it.
-    const launcherFor = (name: string) => {
+    const writeLauncher = async (name: string) => {
       if (!state.ok) throw new Error("no sandbox")
-      const { privateDir, engine } = state
-      const create = async () => {
-        const file = path.join(privateDir, name)
-        const partial = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}`
-        await writeFile(partial, launcher(engine), { mode: 0o700, flag: "wx" })
+      const file = path.join(state.privateDir, name)
+      const partial = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}`
+      try {
+        await writeFile(partial, launcher(state.engine), { mode: 0o700, flag: "wx" })
         await rename(partial, file)
-        return file
+      } catch (error) {
+        await rm(partial, { force: true })
+        throw error
       }
-      let pending = launchers.get(name)
-      if (!pending) {
-        pending = create()
-        launchers.set(name, pending)
-        pending.catch(() => launchers.delete(name))
-        return pending
+      return file
+    }
+    // One launcher per shell name: concurrent first calls share one write, a failed write is retried by the next call,
+    // and a launcher that something removed is written again, once.
+    const launcherFor = async (name: string) => {
+      for (let attempt = 0; ; attempt++) {
+        let pending = launchers.get(name)
+        if (!pending) {
+          const created = writeLauncher(name)
+          pending = created
+          launchers.set(name, created)
+          created.catch(() => launchers.get(name) === created && launchers.delete(name))
+        }
+        const file = await pending
+        try {
+          await access(file)
+          return file
+        } catch (error) {
+          if (launchers.get(name) === pending) launchers.delete(name)
+          if (attempt > 0) throw error
+        }
       }
-      return pending.then((file) =>
-        access(file).then(
-          () => file,
-          () => {
-            const again = create()
-            launchers.set(name, again)
-            return again
-          },
-        ),
-      )
     }
 
     await ctx.tool.transform((editor) => {
@@ -235,20 +268,65 @@ export const plugin = {
 
     // The file tools run inside OpenCode, outside the sandbox. Without this, one `write` to a protected path would undo
     // what the sandbox protects: plant a skill or a git hook, or rewrite this plugin's config.
-    const guarded = state.ok
-      ? [...state.policy.denyWrite, configDirectory(), state.privateDir, state.engine.executable]
-      : [configDirectory(), ...PROTECTED_NAMES.map((name) => path.join(ctx.location.directory, name))]
-    await ctx.permission.hook("evaluate", (event) => {
+    const project = state.ok ? state.policy.project : await realTarget(path.resolve(ctx.location.directory))
+    const guarded = await Promise.all(
+      (state.ok
+        ? [...state.policy.denyWrite, configDirectory(), state.privateDir, state.engine.executable]
+        : [configDirectory(), ...state.denyWrite, ...PROTECTED_NAMES.map((name) => path.join(project, name))]
+      ).map(realTarget),
+    )
+    // Both the path as written and where it really lands (a symlink inside the project can point at a protected place).
+    const isGuarded = async (value: string) => {
+      if (guarded.some((root) => contains(root, value))) return true
+      const real = await realTarget(value)
+      return guarded.some((root) => contains(root, real))
+    }
+
+    // OpenCode resolves relative paths against the session's working directory, which the `cd` tool can move. Track it,
+    // and refuse to move it into a protected place.
+    const cwds = new Map<string, string>()
+    await ctx.tool.transform((editor) => {
+      try {
+        editor.update("cd", (tool) => {
+          const execute = tool.execute
+          tool.execute = async (input, context) => {
+            const sessionID = typeof context.sessionID === "string" ? context.sessionID : undefined
+            const base = (sessionID && cwds.get(sessionID)) || project
+            const raw = (input as { path?: unknown } | undefined)?.path
+            const target = typeof raw === "string" && raw.trim() ? resourcePath(raw.trim(), base) : undefined
+            if (target && (await isGuarded(target))) {
+              const message = `${ID}: ${raw} is protected while the shell is sandboxed; the working directory stays where it is.`
+              report({ kind: "edit", message, sessionID })
+              throw new Error(message)
+            }
+            const result = await execute(input, context)
+            if (sessionID) {
+              const cwd = (result as { output?: { cwd?: unknown } } | undefined)?.output?.cwd
+              if (raw === null || cwd === null) cwds.delete(sessionID)
+              else if (typeof cwd === "string") cwds.set(sessionID, resourcePath(cwd, base) ?? base)
+              else if (target) cwds.set(sessionID, target)
+            }
+            return result
+          }
+        })
+      } catch {
+        // No `cd` tool in this OpenCode: the working directory is always the project.
+      }
+    })
+
+    await ctx.permission.hook("evaluate", async (event) => {
       if (event.action !== "edit") return
-      const project = state.ok ? state.policy.project : ctx.location.directory
-      const hit = event.resources.find((item) => {
-        const value = resourcePath(item, project)
-        if (value === undefined) return false
-        // OpenCode writes paths inside the project relative to the session's cwd, which the hook does not receive:
-        // a relative resource is judged by the names it touches, wherever that cwd is.
-        if (isRelative(item) && touchesProtectedName(item)) return true
-        return guarded.some((root) => contains(root, value))
-      })
+      const base = (event.sessionID && cwds.get(event.sessionID)) || project
+      let hit: string | undefined
+      for (const item of event.resources) {
+        const value = resourcePath(item, isRelative(item) ? base : project)
+        if (value === undefined) continue
+        // A relative resource is also judged by the names it touches, in case the cwd moved in a way not seen here.
+        if ((isRelative(item) && touchesProtectedName(item)) || (await isGuarded(value))) {
+          hit = item
+          break
+        }
+      }
       if (!hit) return
       event.effect = "deny"
       event.message = `${ID}: ${hit} is protected while the shell is sandboxed (config, skills, agents, git hooks).`

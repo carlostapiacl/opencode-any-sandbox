@@ -4,7 +4,7 @@
 [![OpenCode V2](https://img.shields.io/badge/OpenCode-V2%20%E2%89%A5%202.2.6-black)](https://opencode.ai)
 [![Engines](https://img.shields.io/badge/engines-tartaros%20%7C%20srt-6B7BFF)](#engines)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey)](#engines)
-[![Tests](https://img.shields.io/badge/tests-17%2F17%20on%20macOS%20and%20Linux-brightgreen)](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md)
+[![Tests](https://img.shields.io/badge/tests-23%2F23%20on%20macOS-brightgreen)](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md)
 
 An [OpenCode](https://opencode.ai) plugin that runs the agent's shell commands inside the sandbox you choose:
 [tartaros](https://github.com/carlostapiacl/tartaros) or Anthropic's
@@ -36,7 +36,7 @@ Then install the engine: `npm i -g @carlostapiacl/tartaros` (the default) or `np
 - It writes to the project and to a private `$TMPDIR`, and nowhere else.
 - It cannot touch `.opencode`, `.claude`, `.agents`, `.codex`, `opencode.json(c)`, `.git/hooks` or `.git/config`, so it
   cannot plant a skill, a plugin or a git hook that runs later outside the sandbox. The `write`, `edit` and `patch`
-  tools are denied the same paths.
+  tools are denied the same paths, also through a symlink or another letter case, and `cd` cannot enter them.
 - It cannot read `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.npmrc` or OpenCode's own
   data.
 - It has no network, unless you list domains.
@@ -44,8 +44,8 @@ Then install the engine: `npm i -g @carlostapiacl/tartaros` (the default) or `np
 ## In the TUI
 
 The prompt bar shows the engine and the network. `/sandbox` (also in `ctrl+p`) lists what the shell can write, read
-and reach, and each blocked command or file edit shows a toast. Here the agent is asked to plant a skill with the
-`write` tool:
+and reach. When the plugin refuses a file edit, a `cd` or a command, a toast says so; what the engine denies inside a
+running command shows in that command's output. Here the agent is asked to plant a skill with the `write` tool:
 
 ![OpenCode with the plugin: the prompt bar shows "sandbox: tartaros · no network", /sandbox opens the status dialog, and a write to .claude/skills is blocked with a toast](https://raw.githubusercontent.com/carlostapiacl/opencode-any-sandbox/main/docs/demo.gif)
 

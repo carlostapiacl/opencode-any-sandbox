@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises"
+import { lstat, readFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
@@ -138,7 +138,12 @@ export async function load(env: NodeJS.ProcessEnv = process.env): Promise<Config
   try {
     text = await readFile(file, "utf8")
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return parse({})
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      // A symlink whose target is gone is not "no config": the user meant one, so do not fall back to the defaults.
+      const link = await lstat(file).catch(() => undefined)
+      if (!link) return parse({})
+      throw new Error(`${file} points to a file that does not exist`)
+    }
     throw new Error(`cannot read ${file}: ${(error as Error).message}`)
   }
   let raw: unknown
