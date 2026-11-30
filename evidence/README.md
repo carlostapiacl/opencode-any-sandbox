@@ -25,6 +25,14 @@ showed the "Sandbox blocked" toast, the file was not created and the agent said 
 [`tui-session.txt`](2026-11-30/tui-session.txt). The same flow with tartaros, recorded unedited in `/tmp/demo`:
 [`docs/demo.gif`](../docs/demo.gif).
 
+## Installed from npm, 2026-11-30
+
+`opencode-any-sandbox@0.1.0` from npm, in a clean OpenCode 2.4.2 (`"plugins": ["opencode-any-sandbox"]`, tartaros).
+OpenCode downloaded the package and loaded both parts: the prompt bar showed `sandbox: tartaros · no network`. The
+agent ran `mkdir -p .claude/skills/x && echo planted > .claude/skills/x/SKILL.md` and `curl https://example.com`:
+`mkdir: .claude: Operation not permitted`, `Could not resolve host`. A `write` to `.opencode/plugin.js` showed the
+"Sandbox blocked" toast. Neither file was created.
+
 ## The test suite
 
 `npm test` drives the plugin the way OpenCode does (the shell tool runs, `shell.create.before` rewrites the invocation,
