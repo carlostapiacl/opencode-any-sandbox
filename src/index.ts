@@ -324,11 +324,14 @@ export const plugin = {
       return list
     }
     // Both the path as written and where it really lands (a symlink inside the project can point at a protected place).
+    // OpenCode also loads `.opencode` and `opencode.json` from subdirectories, so inside the project a protected name
+    // counts at any depth, for the path as written and for where it really lands.
+    const nestedName = (value: string) => contains(project, value) && touchesProtectedName(path.relative(fold(project), fold(value)))
     const isGuarded = async (value: string) => {
       const guarded = await guardedNow()
-      if (guarded.some((root) => contains(root, value))) return true
+      if (guarded.some((root) => contains(root, value)) || nestedName(value)) return true
       const real = await realTarget(value)
-      return guarded.some((root) => contains(root, real))
+      return guarded.some((root) => contains(root, real)) || nestedName(real)
     }
 
     // OpenCode resolves relative paths against the session's working directory, which the `cd` tool can move. Track it,

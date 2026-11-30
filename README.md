@@ -36,7 +36,8 @@ Then install the engine: `npm i -g @carlostapiacl/tartaros` (the default) or `np
 - It writes to the project and to a private `$TMPDIR`, and nowhere else.
 - It cannot touch `.opencode`, `.claude`, `.agents`, `.codex`, `opencode.json(c)`, `.git/hooks` or `.git/config`, so it
   cannot plant a skill, a plugin or a git hook that runs later outside the sandbox. The `write`, `edit` and `patch`
-  tools are denied the same paths, also through a symlink or another letter case, and `cd` cannot enter them.
+  tools are denied the same names in any subdirectory of the project, also through a symlink or another letter case,
+  and `cd` cannot enter them.
 - It cannot read `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.npmrc` or OpenCode's own
   data.
 - It has no network, unless you list domains.
@@ -95,6 +96,8 @@ Windows is next. Today commands are blocked there.
 
 - Only the shell tool is confined. MCP servers, formatters, LSPs and your own terminal run as before.
 - A plugin that rewrites the same shell invocation after this one could undo it.
+- The sandbox gets fixed paths, so for the shell those names are read-only at the project root, not in subdirectories.
+  OpenCode loads a subdirectory's `.opencode` only for a session whose directory is that one or below it.
 - OpenCode's experimental remote machines are not supported yet.
 
 ## How it works

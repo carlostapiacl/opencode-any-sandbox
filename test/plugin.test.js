@@ -135,6 +135,12 @@ test("file tools cannot write protected paths", async () => {
     assert.equal(await verdict("../../.git/hooks/pre-commit"), "deny")
     assert.equal(await verdict("pkg/opencode.json"), "deny")
     assert.equal(await verdict("src/main.ts"), "allow")
+    // A protected name in a subdirectory, written as a full path.
+    assert.equal(await verdict(`${h.project}/pkg/opencode.json`), "deny")
+    assert.equal(await verdict(`local:${h.project}/pkg/.opencode/agents/x.md`), "deny")
+    assert.equal(await verdict(`${h.project}/a/b/.claude/skills/x/SKILL.md`), "deny")
+    assert.equal(await verdict(`${h.project}/pkg/opencode.json.bak`), "allow")
+    assert.equal(await verdict(`${h.project}/pkg/src/opencode.ts`), "allow")
     const read = { action: "read", resources: [`${h.project}/.claude/x`], effect: "allow" }
     await h.hooks.evaluate(read)
     assert.equal(read.effect, "allow")
@@ -286,6 +292,11 @@ test("case and symlink aliases of a protected path are denied", async () => {
     assert.equal(await verdict(`${h.project}/notes/guide.md`), "deny")
     if (process.platform === "darwin") assert.equal(await verdict(".OPENCODE/notes.txt"), "deny")
     assert.equal(await verdict("docs/guide.md"), "allow")
+    // The same aliases one level down.
+    mkdirSync(path.join(h.project, "pkg", ".opencode"), { recursive: true })
+    symlinkSync(path.join(h.project, "pkg", ".opencode"), path.join(h.project, "pkg", "notes"))
+    assert.equal(await verdict(`${h.project}/pkg/notes/guide.md`), "deny")
+    if (process.platform === "darwin") assert.equal(await verdict(`${h.project}/pkg/.OpenCode/agents/x.md`), "deny")
   } finally {
     await h.cleanup?.()
   }
