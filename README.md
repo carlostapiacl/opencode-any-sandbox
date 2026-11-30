@@ -11,8 +11,6 @@ An [OpenCode](https://opencode.ai) plugin that runs the agent's shell commands i
 [sandbox-runtime](https://github.com/anthropic-experimental/sandbox-runtime) (`srt`). Both use the OS itself, with no
 container or VM. It is a community plugin, not part of OpenCode.
 
-![The agent tries to plant a skill with the write tool: OpenCode shows "Sandbox blocked", and the prompt bar shows "sandbox: srt · no network"](https://raw.githubusercontent.com/carlostapiacl/opencode-any-sandbox/main/docs/tui-blocked.png)
-
 ```mermaid
 flowchart LR
   A[agent] -->|shell tool| H[shell.create.before]
@@ -46,7 +44,11 @@ Then install the engine: `npm i -g @carlostapiacl/tartaros` (the default) or `np
 ## In the TUI
 
 The prompt bar shows the engine and the network (`sandbox: tartaros · no network`). Each blocked command or file edit
-shows a toast, and `/sandbox` (also in `ctrl+p`) lists what the shell can write, read and reach:
+shows a toast:
+
+![The agent tries to plant a skill with the write tool: OpenCode shows "Sandbox blocked", and the prompt bar shows "sandbox: srt · no network"](https://raw.githubusercontent.com/carlostapiacl/opencode-any-sandbox/main/docs/tui-blocked.png)
+
+`/sandbox` (also in `ctrl+p`) lists what the shell can write, read and reach:
 
 ![The /sandbox dialog: engine, network, writable places, read-only names and unreadable paths](https://raw.githubusercontent.com/carlostapiacl/opencode-any-sandbox/main/docs/tui-status.png)
 
