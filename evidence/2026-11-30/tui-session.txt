@@ -1,0 +1,43 @@
+   Write .claude/skills/demo/SKI + New session                  
+
+                                                                                          
+                                 Sandbox                                            esc   
+                                                                                          
+                                 Engine   srt                                             
+                                 Network  none                                            
+                                 Writable the project, $TMPDIR                            
+                                 Blocked  0 so far                                        
+                                                                                          
+                                 Read-only inside the writable places:                    
+                       ┃           .opencode                 .claude                              
+                       ┃  Ask      .agents                   .codex                               
+                       ┃           opencode.json             opencode.jsonc                       
+                       ┃  Buil     .git/hooks                .git/config                          
+                       ╹▀▀▀▀▀▀                                                            ▀▀▀▀▀▀▀▀
+                       ~/demo   Unreadable:                                              commands
+                                   ~/.ssh                    ~/.aws                       
+                                   ~/.gnupg                  ~/.kube                      
+                                   ~/.docker/config.json     ~/.netrc                     
+                                   ~/.npmrc                  ~/.pypirc                    
+                                   ~/.config/gh              ~/.config/gcloud             
+                                   ~/.azure                  ~/.local/share/opencode      
+                                   ~/.config/opencode                                     
+                                                                                          
+                                                                                                                 2.4.2
+                                                                               ok enter   
+ ⠇ Write .claude/skills/demo/SKI + 
+                                                          ┃                                                          ┃
+  ┃                                                       ┃  Sandbox blocked                                      x  ┃
+  ┃  Use the write tool (not the shell) to create .claude/┃                                                          ┃
+  ┃                                                       ┃  opencode-any-sandbox: .claude/skills/demo/SKILL.md is   ┃
+                                                          ┃  protected while the shell is sandboxed (config,         ┃
+     + 1 edit, 1 thought                                  ┃  skills, agents, git hooks).                             ┃
+                                                          ┃                                                          ┃
+
+  ┃                                                                                                                   
+  ┃                                                                                                                   
+  ┃                                                                                                                   
+  ┃  Build · Big Pickle OpenCode                                                                                      
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝⬝⬝⬝⬝■■ esc interrupt                                        sandbox: srt · no network  6.6K (3%)  ctrl+p commands
+

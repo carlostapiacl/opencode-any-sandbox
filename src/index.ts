@@ -3,8 +3,11 @@ import { access, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { PROTECTED_NAMES, configDirectory, load, type Config } from "./config.js"
+import { STATUS, type Blocked, type Status } from "./rpc.js"
 import { build, launcher, policy as buildPolicy, probe, resolveExecutable, type Engine, type Policy } from "./engines.js"
 
+export { STATUS } from "./rpc.js"
+export type { Status, Blocked } from "./rpc.js"
 export { DEFAULT_DENY_READ, PROTECTED_NAMES, parse as parseConfig } from "./config.js"
 export type { Config, UserConfig } from "./config.js"
 
@@ -20,6 +23,7 @@ interface ShellCreateBefore {
   env: Record<string, string | undefined>
 }
 interface PermissionEvaluation {
+  readonly sessionID?: string
   readonly action: string
   readonly resources: ReadonlyArray<string>
   effect: string
@@ -35,11 +39,18 @@ export interface Context {
   readonly shell: { hook(name: "create.before", cb: (event: ShellCreateBefore) => Promise<void> | void): Promise<unknown> }
   readonly permission: { hook(name: "evaluate", cb: (event: PermissionEvaluation) => Promise<void> | void): Promise<unknown> }
   readonly tool: { transform(cb: (editor: { update(name: string, fn: (tool: ToolValue) => void): void }) => void): Promise<unknown> }
+  /** Absent in hosts without RPC: the TUI part then has nothing to show, and the sandbox works the same. */
+  readonly rpc?: {
+    register(
+      definition: typeof STATUS,
+      handlers: { status: () => Promise<Status> },
+    ): Promise<{ events: { emit(name: "blocked", data: Blocked): Promise<void> } }>
+  }
 }
 
 type State =
   | { ok: true; config: Config; policy: Policy; engine: Engine; privateDir: string }
-  | { ok: false; mode: "enforce" | "permissive"; reason: string }
+  | { ok: false; mode: "enforce" | "permissive"; engine: string; reason: string }
 
 const log = (message: string) => console.warn(`[${ID}] ${message}`)
 
@@ -64,10 +75,10 @@ async function prepare(directory: string): Promise<State> {
     config = await load()
   } catch (error) {
     // A config that cannot be read cannot say "permissive": fail closed.
-    return { ok: false, mode: "enforce", reason: `invalid config: ${(error as Error).message}` }
+    return { ok: false, mode: "enforce", engine: "none", reason: `invalid config: ${(error as Error).message}` }
   }
   // README promise: on Windows commands are blocked, whatever the mode.
-  if (process.platform === "win32") return { ok: false, mode: "enforce", reason: "Windows is not supported yet" }
+  if (process.platform === "win32") return { ok: false, mode: "enforce", engine: config.engine, reason: "Windows is not supported yet" }
   const made: string[] = []
   let stage = "creating its temp directories"
   try {
@@ -86,7 +97,7 @@ async function prepare(directory: string): Promise<State> {
   } catch (error) {
     await removeAll(made)
     const detail = (error as { stderr?: string }).stderr?.trim() || (error as Error).message
-    return { ok: false, mode: config.mode, reason: `${config.engine} failed while ${stage}: ${detail}` }
+    return { ok: false, mode: config.mode, engine: config.engine, reason: `${config.engine} failed while ${stage}: ${detail}` }
   }
 }
 
@@ -125,7 +136,32 @@ export const plugin = {
     if (state.ok) log(`shell commands run inside ${state.engine.name} (${state.engine.executable})`)
     else log(state.mode === "enforce" ? `${state.reason}; shell commands are blocked` : `${state.reason}; shell commands run unconfined`)
 
-    const calls = new AsyncLocalStorage<string>()
+    let blockedCount = 0
+    const status = (): Status => {
+      if (!state.ok) return { state: state.mode === "enforce" ? "blocked" : "off", engine: state.engine, reason: state.reason, blocked: blockedCount }
+      const { policy, engine } = state
+      return {
+        state: "on",
+        engine: engine.name,
+        network: policy.network === "all" ? "open" : policy.allowDomains.length ? policy.allowDomains.join(", ") : "none",
+        project: policy.project,
+        scratch: policy.scratch,
+        writable: policy.writable,
+        protected: policy.denyWrite,
+        denyRead: policy.denyRead,
+        blocked: blockedCount,
+      }
+    }
+    const rpc = await ctx.rpc?.register(STATUS, { status: async () => status() }).catch((error: Error) => {
+      log(`the status for the TUI is not available: ${error.message}`)
+      return undefined
+    })
+    const report = (event: Blocked) => {
+      blockedCount++
+      void rpc?.events.emit("blocked", event).catch(() => {})
+    }
+
+    const calls = new AsyncLocalStorage<string | undefined>()
     let active = 0
     const launchers = new Map<string, Promise<string>>()
     // One launcher per shell name, written once even when two first calls race, and rewritten if something removed it.
@@ -168,7 +204,7 @@ export const plugin = {
         tool.execute = async (input, context) => {
           active++
           try {
-            return await calls.run(context.id, () => execute(input, context))
+            return await calls.run(typeof context.sessionID === "string" ? context.sessionID : undefined, () => execute(input, context))
           } finally {
             active--
           }
@@ -178,12 +214,15 @@ export const plugin = {
 
     await ctx.shell.hook("create.before", async (event) => {
       // Only the agent's shell tool is confined: the server's own commands and the user's terminals are not.
-      if (calls.getStore() === undefined) {
-        // A shell created while a tool call runs but outside its async context: treat it as the agent's.
-        if (!active) return
-      }
+      const sessionID = calls.getStore()
+      // A shell created while a tool call runs but outside its async context: treat it as the agent's.
+      if (sessionID === undefined && !active) return
       if (!state.ok) {
-        if (state.mode === "enforce") throw new Error(`${ID}: ${state.reason}. Command blocked.`)
+        if (state.mode === "enforce") {
+          const message = `${ID}: ${state.reason}. Command blocked.`
+          report({ kind: "shell", message, sessionID })
+          throw new Error(message)
+        }
         return
       }
       const name = path.basename(event.shell)
@@ -213,6 +252,7 @@ export const plugin = {
       if (!hit) return
       event.effect = "deny"
       event.message = `${ID}: ${hit} is protected while the shell is sandboxed (config, skills, agents, git hooks).`
+      report({ kind: "edit", message: event.message, sessionID: event.sessionID })
     })
 
     return async () => {

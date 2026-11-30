@@ -17,6 +17,13 @@ OpenCode 2.4.2, `opencode run --auto` with a free model, in a throwaway project.
 Transcripts: [no plugin](2026-11-30/opencode-e2e-control.txt), [tartaros](2026-11-30/opencode-e2e-tartaros.txt),
 [srt](2026-11-30/opencode-e2e-srt.txt).
 
+## The TUI, 2026-11-30
+
+OpenCode 2.4.2 TUI with srt, the plugin loaded from this directory. The prompt bar showed `sandbox: srt · no network`;
+`/sandbox` opened the status dialog; asking the agent to create `.claude/skills/demo/SKILL.md` with the `write` tool
+showed the "Sandbox blocked" toast, the file was not created and the agent said why. Screen captures:
+[`tui-session.txt`](2026-11-30/tui-session.txt), and the images in [`docs/`](../docs/).
+
 ## The test suite
 
 `npm test` drives the plugin the way OpenCode does (the shell tool runs, `shell.create.before` rewrites the invocation,
@@ -29,9 +36,10 @@ then the shell is spawned) and runs every command through each engine for real:
 - `../` cannot be written;
 - the `write` tool is denied the protected paths, also when OpenCode names them relative to a subdirectory;
 - the failure paths: no engine, no temp directory, a config with comments, `null` values or an unknown key, a writable
-  directory that holds the config. In `enforce` each one blocks the command and says why.
+  directory that holds the config. In `enforce` each one blocks the command and says why;
+- the status and every block reach the TUI over RPC.
 
 | date | system | tartaros | srt | result |
 |---|---|---|---|---|
-| 2026-11-30 | macOS 15 | 0.1.0-alpha.18 | 0.0.83 | 15 of 15 |
-| 2026-11-30 | Kali Linux 7.1 | 0.1.0-alpha.27 | 0.0.83 | 15 of 15 |
+| 2026-11-30 | macOS 15 | 0.1.0-alpha.18 | 0.0.83 | 17 of 17 |
+| 2026-11-30 | Kali Linux 7.1 | 0.1.0-alpha.27 | 0.0.83 | 17 of 17 |

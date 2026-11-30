@@ -32,6 +32,12 @@ async function harness(engine, extra = {}, { raw, tmpdir } = {}) {
     shell: { hook: async (_name, cb) => (hooks.before = cb) },
     permission: { hook: async (_name, cb) => (hooks.evaluate = cb) },
     tool: { transform: async (cb) => cb({ update: (name, fn) => fn(tools[name]) }) },
+    rpc: {
+      register: async (definition, handlers) => {
+        hooks.rpc = { definition, handlers, emitted: [] }
+        return { events: { emit: async (name, data) => hooks.rpc.emitted.push({ name, data }) } }
+      },
+    },
   }
   // What OpenCode's shell service does for one command.
   hooks.run = async ({ command, shell = "/bin/zsh" }) => {
@@ -200,4 +206,31 @@ test("two first commands at once share one launcher", async () => {
   } finally {
     await h.cleanup?.()
   }
+})
+
+test("the TUI gets the status and every block over RPC", async () => {
+  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  if (!engine) return
+  const h = await harness(engine, { allowDomains: ["example.com"] })
+  try {
+    assert.equal(h.hooks.rpc.definition.id, "opencode-any-sandbox")
+    const status = await h.hooks.rpc.handlers.status()
+    assert.equal(status.state, "on")
+    assert.equal(status.engine, engine)
+    assert.equal(status.network, "example.com")
+    assert.ok(status.protected.some((item) => item.endsWith("/.claude")))
+    const event = { sessionID: "ses_1", action: "edit", resources: [".claude/skills/x/SKILL.md"], effect: "allow" }
+    h.hooks.evaluate(event)
+    assert.deepEqual(h.hooks.rpc.emitted.map((item) => [item.name, item.data.kind, item.data.sessionID]), [["blocked", "edit", "ses_1"]])
+    assert.equal((await h.hooks.rpc.handlers.status()).blocked, 1)
+  } finally {
+    await h.cleanup?.()
+  }
+})
+
+test("a blocked shell command is reported to the TUI", async () => {
+  const h = await harness("tartaros", { bin: "/nonexistent/tartaros" })
+  assert.equal((await h.hooks.rpc.handlers.status()).state, "blocked")
+  await assert.rejects(h.sh("echo hi"), /Command blocked/)
+  assert.equal(h.hooks.rpc.emitted[0]?.data.kind, "shell")
 })

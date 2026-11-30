@@ -4,12 +4,14 @@
 [![OpenCode V2](https://img.shields.io/badge/OpenCode-V2%20%E2%89%A5%202.2.6-black)](https://opencode.ai)
 [![Engines](https://img.shields.io/badge/engines-tartaros%20%7C%20srt-6B7BFF)](#engines)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey)](#engines)
-[![Tests](https://img.shields.io/badge/tests-15%2F15%20on%20macOS%20and%20Linux-brightgreen)](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md)
+[![Tests](https://img.shields.io/badge/tests-17%2F17%20on%20macOS%20and%20Linux-brightgreen)](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md)
 
 An [OpenCode](https://opencode.ai) plugin that runs the agent's shell commands inside the sandbox you choose:
 [tartaros](https://github.com/carlostapiacl/tartaros) or Anthropic's
 [sandbox-runtime](https://github.com/anthropic-experimental/sandbox-runtime) (`srt`). Both use the OS itself, with no
 container or VM. It is a community plugin, not part of OpenCode.
+
+![The agent tries to plant a skill with the write tool: OpenCode shows "Sandbox blocked", and the prompt bar shows "sandbox: srt · no network"](https://raw.githubusercontent.com/carlostapiacl/opencode-any-sandbox/main/docs/tui-blocked.png)
 
 ```mermaid
 flowchart LR
@@ -41,7 +43,14 @@ Then install the engine: `npm i -g @carlostapiacl/tartaros` (the default) or `np
   data.
 - It has no network, unless you list domains.
 
-If the sandbox cannot start, commands are blocked and the shell tool says why. Measurements and tests:
+## In the TUI
+
+The prompt bar shows the engine and the network (`sandbox: tartaros · no network`). Each blocked command or file edit
+shows a toast, and `/sandbox` (also in `ctrl+p`) lists what the shell can write, read and reach:
+
+![The /sandbox dialog: engine, network, writable places, read-only names and unreadable paths](https://raw.githubusercontent.com/carlostapiacl/opencode-any-sandbox/main/docs/tui-status.png)
+
+If the sandbox cannot start, commands are blocked, the bar turns red and the shell tool says why. Measurements and tests:
 [evidence](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md).
 
 ## Config

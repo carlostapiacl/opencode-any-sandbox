@@ -5,20 +5,65 @@
   "type": "module",
   "license": "Apache-2.0",
   "author": "Carlos Tapia",
-  "repository": { "type": "git", "url": "git+https://github.com/carlostapiacl/opencode-any-sandbox.git" },
-  "keywords": ["opencode", "opencode-plugin", "sandbox", "tartaros", "sandbox-runtime", "seatbelt", "landlock", "bubblewrap"],
-  "oc-plugin": ["server"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/carlostapiacl/opencode-any-sandbox.git"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "sandbox",
+    "tartaros",
+    "sandbox-runtime",
+    "seatbelt",
+    "landlock",
+    "bubblewrap"
+  ],
+  "oc-plugin": [
+    "server",
+    "tui"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
-  "files": ["dist", "README.md", "LICENSE"],
-  "engines": { "node": ">=20" },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./tui": "./tui.jsx",
+    "./rpc": {
+      "types": "./dist/rpc.d.ts",
+      "default": "./dist/rpc.js"
+    }
+  },
+  "files": [
+    "dist",
+    "tui.jsx",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test --test-concurrency=1 test/*.test.js",
     "prepublishOnly": "npm test"
   },
-  "peerDependencies": { "@opencode/plugin": ">=2.2.6" },
-  "peerDependenciesMeta": { "@opencode/plugin": { "optional": true } },
-  "devDependencies": { "typescript": "^5.9.0", "@types/node": "^24.0.0" }
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.2.6",
+    "solid-js": ">=1.9.0"
+  },
+  "peerDependenciesMeta": {
+    "@opencode/plugin": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "@types/node": "^24.0.0"
+  }
 }
