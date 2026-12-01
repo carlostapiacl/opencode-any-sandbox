@@ -4,7 +4,7 @@
 [![OpenCode V2](https://img.shields.io/badge/OpenCode-V2%20%E2%89%A5%202.2.6-black)](https://opencode.ai)
 [![Engines](https://img.shields.io/badge/engines-tartaros%20%7C%20srt-6B7BFF)](#engines)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey)](#engines)
-[![Tests](https://img.shields.io/badge/tests-25%2F25%20on%20macOS%20and%20Linux-brightgreen)](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md)
+[![Tests](https://img.shields.io/badge/tests-34%2F34%20on%20macOS-brightgreen)](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md)
 
 An [OpenCode](https://opencode.ai) plugin that runs the agent's shell commands inside the sandbox you choose:
 [tartaros](https://github.com/carlostapiacl/tartaros) or Anthropic's
@@ -33,11 +33,13 @@ Then install the engine: `npm i -g @carlostapiacl/tartaros` (the default) or `np
 
 ## What a command can and cannot do
 
-- It writes to the project and to a private `$TMPDIR`, and nowhere else.
-- It cannot touch `.opencode`, `.claude`, `.agents`, `.codex`, `opencode.json(c)`, `.git/hooks` or `.git/config`, so it
-  cannot plant a skill, a plugin or a git hook that runs later outside the sandbox. The `write`, `edit` and `patch`
-  tools are denied the same names in any subdirectory of the project, also through a symlink or another letter case,
-  and `cd` cannot enter them.
+- It writes to the project and to a private `$TMPDIR`, and nowhere else. The project is the checkout's root, also for a
+  session whose directory is a subdirectory of it.
+- It cannot touch `.opencode`, `.claude`, `.agents`, `.codex`, `opencode.json(c)`, `.git/hooks` or `.git/config` at the
+  project's root, in the session's directory or in any directory between them, so it cannot plant a skill, a plugin or
+  a git hook that runs later outside the sandbox. The `write`, `edit` and `patch` tools are denied the same names in any
+  subdirectory of the project, also through a symlink or another letter case. `cd` and `opencode.session.move` cannot
+  enter them, and in a session that is already inside one, commands are blocked.
 - It cannot read `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.npmrc` or OpenCode's own
   data.
 - It has no network, unless you list domains.
@@ -96,8 +98,11 @@ Windows is next. Today commands are blocked there.
 
 - Only the shell tool is confined. MCP servers, formatters, LSPs and your own terminal run as before.
 - A plugin that rewrites the same shell invocation after this one could undo it.
-- The sandbox gets fixed paths, so for the shell those names are read-only at the project root, not in subdirectories.
-  OpenCode loads a subdirectory's `.opencode` only for a session whose directory is that one or below it.
+- The sandbox gets fixed paths, so for the shell those names are read-only from the session's directory up to the
+  project's root, not in the subdirectories below it. OpenCode loads a subdirectory's `.opencode` for a session whose
+  directory is that one or below it, and `opencode.session.move` puts a session there without asking: a command can
+  write `pkg/.opencode/agents/x.md`, and an agent loaded from it runs once the session moves to `pkg`. The file tools
+  are denied those names at any depth.
 - OpenCode's experimental remote machines are not supported yet.
 
 ## How it works

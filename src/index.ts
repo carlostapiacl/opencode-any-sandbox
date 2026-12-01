@@ -35,7 +35,8 @@ interface ToolValue {
   execute: ToolExecute
 }
 export interface Context {
-  readonly location: { readonly directory: string }
+  /** `project.directory` is the root of the checkout that holds `directory` (`/` or the directory itself without one). */
+  readonly location: { readonly directory: string; readonly project?: { readonly directory?: string } }
   readonly shell: { hook(name: "create.before", cb: (event: ShellCreateBefore) => Promise<void> | void): Promise<unknown> }
   readonly permission: { hook(name: "evaluate", cb: (event: PermissionEvaluation) => Promise<void> | void): Promise<unknown> }
   readonly tool: {
@@ -56,6 +57,13 @@ type State =
   | { ok: false; mode: "enforce" | "permissive"; engine: string; reason: string; denyWrite: string[] }
 
 const log = (message: string) => console.warn(`[${ID}] ${message}`)
+
+// The `opencode.session.move` tool, under the name OpenCode registers it with (namespace dots become underscores).
+const MOVE_TOOL = "opencode_session_move"
+
+// Each session's working directory as moved by the `cd` tool, by session ID. Shared by every Location's instance of
+// the plugin: OpenCode keeps a session's cwd when `opencode.session.move` takes it to another Location.
+const cwds = new Map<string, string>()
 
 // macOS and Windows volumes ignore case by default: `.OPENCODE` is `.opencode` there.
 const fold = process.platform === "darwin" || process.platform === "win32" ? (value: string) => value.toLowerCase() : (value: string) => value
@@ -81,6 +89,9 @@ async function realTarget(value: string) {
   }
 }
 
+const expandHome = (value: string) =>
+  value === "~" ? os.homedir() : value.startsWith("~/") ? path.join(os.homedir(), value.slice(2)) : value
+
 const isRelative = (resource: string) => !/^[A-Za-z0-9_-]+:(?=\/)/.test(resource) && !path.isAbsolute(resource)
 
 /** OpenCode names a file as `<environment>:<absolute path>`, a glob like `/dir/*`, or a path relative to the project. */
@@ -91,7 +102,38 @@ export function resourcePath(resource: string, project: string) {
   return path.resolve(project, value)
 }
 
-async function prepare(directory: string): Promise<State> {
+/** The project's root, the session's directory inside it, and that directory when it is itself a protected place. */
+interface Anchor {
+  root: string
+  here: string
+  inside?: string
+}
+
+/**
+ * The sandbox is anchored at the project's root, not at the session's directory: `opencode.session.move` can put a
+ * session in any directory of the project, `.opencode/agents` included, and the plugin then runs for that directory.
+ */
+async function anchor(location: Context["location"]): Promise<Anchor> {
+  const here = await realTarget(path.resolve(location.directory))
+  let root = here
+  const given = location.project?.directory
+  if (typeof given === "string" && path.isAbsolute(given)) {
+    const candidate = await realTarget(path.resolve(given))
+    // OpenCode answers `/` for a session with no project; a root that does not hold the directory is not its root.
+    if (candidate !== path.parse(candidate).root && contains(candidate, here)) root = candidate
+  }
+  if (root !== here) return { root, here, inside: touchesProtectedName(path.relative(fold(root), fold(here))) ? here : undefined }
+  // No project above the directory: OpenCode makes a directory without git its own project, so a session moved into
+  // `.opencode/agents` of such a project is its own root there. Judge the whole path, unless it is a repository's root.
+  for (const marker of [".git", ".hg"])
+    try {
+      await lstat(path.join(here, marker))
+      return { root, here }
+    } catch {}
+  return { root, here, inside: touchesProtectedName(here) ? here : undefined }
+}
+
+async function prepare({ root, here, inside }: Anchor): Promise<State> {
   let config: Config
   try {
     config = await load()
@@ -101,6 +143,15 @@ async function prepare(directory: string): Promise<State> {
   }
   // README promise: on Windows commands are blocked, whatever the mode.
   if (process.platform === "win32") return { ok: false, mode: "enforce", engine: config.engine, reason: "Windows is not supported yet", denyWrite: config.denyWrite }
+  // Its own config would be writable from there, whatever the engine: blocked in every mode.
+  if (inside)
+    return {
+      ok: false,
+      mode: "enforce",
+      engine: config.engine,
+      reason: `the session's directory ${inside} is inside a protected place (OpenCode config, skills, agents or git hooks); move the session back to the project`,
+      denyWrite: config.denyWrite,
+    }
   const made: string[] = []
   let stage = "creating its temp directories"
   try {
@@ -112,7 +163,7 @@ async function prepare(directory: string): Promise<State> {
     stage = "finding the engine"
     const executable = await resolveExecutable(config)
     stage = "building the policy"
-    const policy = await buildPolicy(config, directory, scratch)
+    const policy = await buildPolicy(config, root, scratch, here)
     const engine = await build(config, executable, policy, privateDir)
     stage = "running a test command"
     await probe(engine, policy.project)
@@ -167,7 +218,9 @@ export const plugin = {
       if (current.ok) log(`shell commands run inside ${current.engine.name} (${current.engine.executable})`)
       else log(current.mode === "enforce" ? `${current.reason}; shell commands are blocked` : `${current.reason}; shell commands run unconfined`)
     }
-    let state = await prepare(ctx.location.directory)
+    const where = await anchor(ctx.location)
+    const { root, here } = where
+    let state = await prepare(where)
     announce(state)
     // A failed start is tried again, at most every 30 s, when a command or the TUI needs the sandbox: installing the
     // engine or fixing the config then works without restarting OpenCode.
@@ -178,7 +231,7 @@ export const plugin = {
       if (state.ok || process.platform === "win32" || Date.now() - lastTry < 30_000) return
       retrying ??= (async () => {
         lastTry = Date.now()
-        const next = await prepare(ctx.location.directory)
+        const next = await prepare(where)
         if (next.ok || next.reason !== (state.ok ? "" : state.reason)) announce(next)
         state = next
         // The shell tool's description tells the model whether it is sandboxed: rebuild it.
@@ -297,6 +350,13 @@ export const plugin = {
         }
         return
       }
+      // The sandbox protects the names above the session's directory, not in every directory: a command whose working
+      // directory is a protected place, reached some way not seen here, is not run.
+      if (await isGuarded(await realTarget(path.resolve(here, event.cwd || here)))) {
+        const message = `${ID}: the working directory ${event.cwd} is protected while the shell is sandboxed. Command blocked.`
+        report({ kind: "shell", message, sessionID })
+        throw new Error(message)
+      }
       const name = path.basename(event.shell)
       const file = await launcherFor(name)
       event.env[SHELL_ENV] = event.shell
@@ -307,7 +367,9 @@ export const plugin = {
 
     // The file tools run inside OpenCode, outside the sandbox. Without this, one `write` to a protected path would undo
     // what the sandbox protects: plant a skill or a git hook, or rewrite this plugin's config.
-    const project = state.ok ? state.policy.project : await realTarget(path.resolve(ctx.location.directory))
+    // Protected names are measured from the project's root; relative paths are resolved where OpenCode resolves them,
+    // in the session's cwd, which is the session's directory until `cd` moves it.
+    const project = root
     const guardedFor = new WeakMap<State, Promise<string[]>>()
     const guardedNow = () => {
       const state = current()
@@ -316,7 +378,12 @@ export const plugin = {
         list = Promise.all(
           (state.ok
             ? [...state.policy.denyWrite, configDirectory(), state.privateDir, state.engine.executable]
-            : [configDirectory(), ...state.denyWrite, ...PROTECTED_NAMES.map((name) => path.join(project, name))]
+            : [
+                configDirectory(),
+                ...state.denyWrite,
+                ...PROTECTED_NAMES.map((name) => path.join(project, name)),
+                ...(where.inside ? [where.inside] : []),
+              ]
           ).map(realTarget),
         )
         guardedFor.set(state, list)
@@ -336,16 +403,15 @@ export const plugin = {
 
     // OpenCode resolves relative paths against the session's working directory, which the `cd` tool can move. Track it,
     // and refuse to move it into a protected place.
-    const cwds = new Map<string, string>()
     await ctx.tool.transform((editor) => {
       try {
         editor.update("cd", (tool) => {
           const execute = tool.execute
           tool.execute = async (input, context) => {
             const sessionID = typeof context.sessionID === "string" ? context.sessionID : undefined
-            const base = (sessionID && cwds.get(sessionID)) || project
+            const base = (sessionID && cwds.get(sessionID)) || here
             const raw = (input as { path?: unknown } | undefined)?.path
-            const target = typeof raw === "string" && raw.trim() ? resourcePath(raw.trim(), base) : undefined
+            const target = typeof raw === "string" && raw.trim() ? resourcePath(expandHome(raw.trim()), base) : undefined
             if (target && (await isGuarded(target))) {
               const message = `${ID}: ${raw} is protected while the shell is sandboxed; the working directory stays where it is.`
               report({ kind: "edit", message, sessionID })
@@ -362,13 +428,39 @@ export const plugin = {
           }
         })
       } catch {
-        // No `cd` tool in this OpenCode: the working directory is always the project.
+        // No `cd` tool in this OpenCode: the working directory is always the session's directory.
+      }
+    })
+
+    // `opencode.session.move` changes the session's directory without asking when the destination is in the project.
+    // OpenCode then runs this plugin for the destination, so a move into `.opencode/agents` would make it writable.
+    await ctx.tool.transform((editor) => {
+      try {
+        editor.update(MOVE_TOOL, (tool) => {
+          const execute = tool.execute
+          tool.execute = async (input, context) => {
+            const sessionID = typeof context.sessionID === "string" ? context.sessionID : undefined
+            const raw = (input as { directory?: unknown } | undefined)?.directory
+            const value = typeof raw === "string" ? expandHome(raw.trim()) : ""
+            // OpenCode resolves the destination against the moved session's directory: this one, or another session's,
+            // which is judged here by the names it touches.
+            const target = value ? resourcePath(value, here) : undefined
+            if (target && ((isRelative(value) && touchesProtectedName(value)) || (await isGuarded(target)))) {
+              const message = `${ID}: ${raw} is protected while the shell is sandboxed; the session stays where it is.`
+              report({ kind: "edit", message, sessionID })
+              throw new Error(message)
+            }
+            return execute(input, context)
+          }
+        })
+      } catch {
+        // No move tool in this OpenCode.
       }
     })
 
     await ctx.permission.hook("evaluate", async (event) => {
       if (event.action !== "edit") return
-      const base = (event.sessionID && cwds.get(event.sessionID)) || project
+      const base = (event.sessionID && cwds.get(event.sessionID)) || here
       let hit: string | undefined
       for (const item of event.resources) {
         const value = resourcePath(item, isRelative(item) ? base : project)

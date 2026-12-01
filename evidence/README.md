@@ -47,6 +47,11 @@ then the shell is spawned) and runs every command through each engine for real:
 - the failure paths: no engine, no temp directory, a config with comments, `null` values or an unknown key, a writable
   directory that holds the config. In `enforce` each one blocks the command and says why;
 - `cd` cannot enter a protected place, and relative edits follow the session's cwd;
+- `opencode.session.move` cannot take a session into a protected place; a session already inside one (`.opencode/agents`
+  in a git project, in a directory without git, or with no project) has its commands blocked, also in `permissive`, and
+  its file edits denied; a session in a subdirectory keeps the protected names of every level up to the root read-only;
+  a session in `.git` cannot write its hooks; a cwd set with `cd` is still followed after a move;
+- a shell whose working directory is a protected place is not run;
 - a protected path reached through a symlink or another letter case is denied;
 - a config symlink to a missing file, or a writable directory inside the config directory, blocks;
 - a user's shell started while the agent's call runs is left alone, and the agent's command is confined even if it
@@ -58,3 +63,4 @@ then the shell is spawned) and runs every command through each engine for real:
 |---|---|---|---|---|
 | 2026-11-30 | macOS 15 | 0.1.0-alpha.18 | 0.0.83 | 25 of 25 |
 | 2026-11-30 | Kali Linux 7.1 | 0.1.0-alpha.27 | 0.0.83 | 25 of 25 |
+| 2026-12-01 | macOS 15 | 0.1.0-alpha.18 | 0.0.83 | 34 of 34 |

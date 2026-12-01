@@ -39,15 +39,24 @@ async function canonical(value: string) {
   }
 }
 
-export async function policy(config: Config, project: string, scratch: string): Promise<Policy> {
+/**
+ * `project` is the project's root, the writable directory. `location` is the session's directory, the project itself
+ * or a directory inside it: OpenCode loads `.opencode`, `opencode.json` and the rest from there and from each directory
+ * above it, up to the root, so those names are read-only at every one of those levels.
+ */
+export async function policy(config: Config, project: string, scratch: string, location: string = project): Promise<Policy> {
   const root = await canonical(project)
   if (root === path.parse(root).root) throw new Error("the filesystem root cannot be the sandbox's project")
   const temp = await canonical(scratch)
   const writable = [...new Set([root, temp, ...(await Promise.all(config.write.map(canonical)))])]
+  // The session's directory and the directories between it and the root.
+  const levels: string[] = []
+  const here = await canonical(location)
+  if (contains(root, here)) for (let dir = here; dir !== root; dir = path.dirname(dir)) levels.push(dir)
   // The temp directory holds throwaway work (a scratch git repo, a build), so its names are not protected.
-  const protectedPaths = writable
-    .filter((item) => item !== temp)
-    .flatMap((item) => PROTECTED_NAMES.map((name) => path.join(item, name)))
+  const protectedPaths = [...writable.filter((item) => item !== temp), ...levels].flatMap((item) =>
+    PROTECTED_NAMES.map((name) => path.join(item, name)),
+  )
   return {
     project: root,
     scratch: temp,

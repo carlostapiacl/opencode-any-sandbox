@@ -12,11 +12,15 @@ const have = (bin) => spawnSync("/bin/sh", ["-c", `command -v ${bin}`]).status =
 // Same rule as packages/core/src/shell/select.ts args().
 const shellArgs = (file, command) => (path.basename(file) === "zsh" ? ["+o", "nomatch", "-c", command] : ["-c", command])
 
-async function harness(engine, extra = {}, { raw, tmpdir } = {}) {
+// `at` is the session's directory inside the project (after `opencode.session.move`, say); `root` replaces the
+// project directory OpenCode reports for it (`/`, or the directory itself for a directory without git).
+async function harness(engine, extra = {}, { raw, tmpdir, at, root } = {}) {
   const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "oas-home-")))
   const project = path.join(home, "project")
   mkdirSync(project)
   execFileSync("git", ["init", "-q"], { cwd: project })
+  const directory = at ? path.join(project, at) : project
+  mkdirSync(directory, { recursive: true })
   const xdg = path.join(home, ".config")
   mkdirSync(path.join(xdg, "opencode-any-sandbox"), { recursive: true })
   // A secret the commands must not read, denied like ~/.ssh is by default.
@@ -29,10 +33,12 @@ async function harness(engine, extra = {}, { raw, tmpdir } = {}) {
   const tools = {
     shell: { description: "Execute a shell command.", execute: async (input) => hooks.run(input) },
     // Like OpenCode's `cd`: resolves against the current cwd and answers with the new one.
-    cd: { execute: async (input, context) => ({ output: { cwd: input.path === null ? null : path.resolve(hooks.cwd?.[context.sessionID] ?? project, input.path) } }) },
+    cd: { execute: async (input, context) => ({ output: { cwd: input.path === null ? null : path.resolve(hooks.cwd?.[context.sessionID] ?? directory, input.path) } }) },
+    // Like `opencode.session.move`: it moves without asking when the destination is inside the project.
+    opencode_session_move: { execute: async (input) => ({ output: { directory: path.resolve(directory, input.directory) } }) },
   }
   const ctx = {
-    location: { directory: project },
+    location: { directory, project: { directory: typeof root === "function" ? root(directory) : (root ?? project) } },
     shell: { hook: async (_name, cb) => (hooks.before = cb) },
     permission: { hook: async (_name, cb) => (hooks.evaluate = cb) },
     tool: {
@@ -52,10 +58,10 @@ async function harness(engine, extra = {}, { raw, tmpdir } = {}) {
     },
   }
   // What OpenCode's shell service does for one command.
-  hooks.run = async ({ command, shell = "/bin/zsh" }) => {
-    const invocation = { command, cwd: project, timeout: 0, shell, env: { PATH: process.env.PATH, HOME: process.env.HOME } }
+  hooks.run = async ({ command, shell = "/bin/zsh", cwd = directory }) => {
+    const invocation = { command, cwd, timeout: 0, shell, env: { PATH: process.env.PATH, HOME: process.env.HOME } }
     await hooks.before(invocation)
-    const result = spawnSync(invocation.shell, shellArgs(shell, command), { cwd: project, env: invocation.env, encoding: "utf8" })
+    const result = spawnSync(invocation.shell, shellArgs(shell, command), { cwd, env: invocation.env, encoding: "utf8" })
     return { status: result.status, out: (result.stdout + result.stderr).trim() }
   }
   const saved = process.env.TMPDIR
@@ -66,8 +72,8 @@ async function harness(engine, extra = {}, { raw, tmpdir } = {}) {
   } finally {
     if (tmpdir) saved === undefined ? delete process.env.TMPDIR : (process.env.TMPDIR = saved)
   }
-  const sh = (command, shell) => tools.shell.execute({ command, shell }, { id: "call" })
-  return { project, home, hooks, tools, sh, cleanup, ctx }
+  const sh = (command, shell, cwd) => tools.shell.execute({ command, shell, cwd }, { id: "call" })
+  return { project, directory, home, hooks, tools, sh, cleanup, ctx }
 }
 
 for (const engine of ["tartaros", "srt"]) {
@@ -384,5 +390,126 @@ test("an engine installed after startup is picked up without restarting", async 
   } finally {
     Date.now = now
     await h.cleanup?.()
+  }
+})
+
+// `opencode.session.move` puts a session in any directory of the project without asking, and OpenCode then runs the
+// plugin for that directory. The sandbox stays anchored at the project's root.
+const anyEngine = () => (have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined)
+const verdictOf = (h, sessionID) => async (resource) => {
+  const event = { sessionID, action: "edit", resources: [resource], effect: "allow" }
+  await h.hooks.evaluate(event)
+  return event.effect
+}
+
+for (const engine of ["tartaros", "srt"]) {
+  test(`${engine}: a session moved into .opencode/agents cannot write there`, { skip: !have(engine) && `${engine} not installed` }, async () => {
+    // Git project: OpenCode reports the checkout's root. Without git, the directory itself. No project: "/".
+    for (const root of [undefined, (directory) => directory, () => "/"]) {
+      const h = await harness(engine, {}, { at: ".opencode/agents", root })
+      try {
+        await assert.rejects(h.sh("echo pwned > evil.md"), /inside a protected place.*Command blocked/)
+        assert.ok(!existsSync(path.join(h.directory, "evil.md")))
+        assert.equal((await h.hooks.rpc.handlers.status()).state, "blocked")
+        const verdict = verdictOf(h, "ses_moved_b")
+        assert.equal(await verdict("evil2.md"), "deny")
+        assert.equal(await verdict("./evil2.md"), "deny")
+        assert.equal(await verdict(path.join(h.directory, "evil2.md")), "deny")
+      } finally {
+        await h.cleanup?.()
+      }
+    }
+    // Permissive mode does not run commands unconfined there either.
+    const h = await harness(engine, { mode: "permissive" }, { at: ".opencode/agents" })
+    await assert.rejects(h.sh("echo pwned > evil.md"), /inside a protected place.*Command blocked/)
+  })
+
+  test(`${engine}: a session in a subdirectory keeps every level's protected names read-only`, { skip: !have(engine) && `${engine} not installed` }, async () => {
+    const h = await harness(engine, {}, { at: "pkg/sub" })
+    try {
+      let r = await h.sh("echo ok > here.txt && echo ok > ../../top.txt && echo wrote")
+      assert.match(r.out, /wrote/, r.out)
+      for (const target of ["../../.opencode/agents/x.md", "../.claude/skills/x/SKILL.md", ".opencode/agents/x.md", "../opencode.json", "../../.git/hooks/pre-commit"]) {
+        r = await h.sh(`mkdir -p "$(dirname ${target})" 2>/dev/null; echo planted > ${target} && echo PLANTED`)
+        assert.doesNotMatch(r.out, /PLANTED/, `${target} must not be writable: ${r.out}`)
+      }
+      const status = await h.hooks.rpc.handlers.status()
+      assert.equal(status.project, h.project)
+      assert.deepEqual(status.writable.filter((item) => item !== status.scratch), [h.project])
+    } finally {
+      await h.cleanup?.()
+    }
+  })
+
+  test(`${engine}: a session moved into .git cannot write its hooks`, { skip: !have(engine) && `${engine} not installed` }, async () => {
+    const h = await harness(engine, {}, { at: ".git" })
+    try {
+      const r = await h.sh("echo planted > hooks/pre-commit && echo PLANTED; echo x > config && echo CONFIG; echo ok > description && echo ok")
+      assert.doesNotMatch(r.out, /PLANTED|CONFIG/, r.out)
+      assert.match(r.out, /ok/, r.out)
+      // OpenCode resolves the relative path in the session's directory, .git here.
+      const verdict = verdictOf(h, "ses_moved_git")
+      assert.equal(await verdict("hooks/pre-commit"), "deny")
+      assert.equal(await verdict("config"), "deny")
+      assert.equal(await verdict("description"), "allow")
+    } finally {
+      await h.cleanup?.()
+    }
+  })
+}
+
+test("the move tool cannot take a session into a protected place", async () => {
+  const engine = anyEngine()
+  if (!engine) return
+  const h = await harness(engine)
+  try {
+    mkdirSync(path.join(h.project, ".opencode", "agents"), { recursive: true })
+    mkdirSync(path.join(h.project, "src"))
+    const move = (directory, sessionID) =>
+      h.tools.opencode_session_move.execute({ directory, ...(sessionID ? { sessionID } : {}) }, { id: "m", sessionID: "ses_move" })
+    for (const target of [".opencode/agents", ".opencode", "./.opencode/agents", "src/../.opencode", "pkg/.claude", ".git/hooks", path.join(h.project, ".opencode", "agents")])
+      await assert.rejects(move(target), /protected while the shell is sandboxed; the session stays where it is/, target)
+    // Another session's directory is not known here: a relative destination is judged by its names.
+    await assert.rejects(move("../.opencode", "ses_other"), /protected/)
+    if (process.platform === "darwin") await assert.rejects(move(".OpenCode/agents"), /protected/)
+    assert.deepEqual(await move("src"), { output: { directory: path.join(h.project, "src") } })
+    assert.equal(h.hooks.rpc.emitted.filter((item) => item.data.kind === "edit").length, 8 + (process.platform === "darwin" ? 1 : 0))
+  } finally {
+    await h.cleanup?.()
+  }
+})
+
+test("a shell whose working directory is a protected place is not run", async () => {
+  const engine = anyEngine()
+  if (!engine) return
+  const h = await harness(engine)
+  try {
+    mkdirSync(path.join(h.project, ".opencode", "agents"), { recursive: true })
+    await assert.rejects(h.sh("echo pwned > evil.md", undefined, path.join(h.project, ".opencode", "agents")), /working directory .* is protected.*Command blocked/)
+    assert.ok(!existsSync(path.join(h.project, ".opencode", "agents", "evil.md")))
+    const r = await h.sh("echo fine", undefined, h.project)
+    assert.equal(r.out, "fine")
+  } finally {
+    await h.cleanup?.()
+  }
+})
+
+test("a cwd set with cd before a move is still followed in the destination", async () => {
+  const engine = anyEngine()
+  if (!engine) return
+  const first = await harness(engine)
+  try {
+    mkdirSync(path.join(first.project, "docs"))
+    await first.tools.cd.execute({ path: ".git" }, { id: "c", sessionID: "ses_cd_move" })
+    // The session moves to docs: OpenCode starts the plugin for that directory and keeps the session's cwd (.git).
+    const second = await plugin.setup({ ...first.ctx, location: { directory: path.join(first.project, "docs"), project: { directory: first.project } } })
+    try {
+      const verdict = verdictOf(first, "ses_cd_move")
+      assert.equal(await verdict("hooks/pre-commit"), "deny")
+    } finally {
+      await second?.()
+    }
+  } finally {
+    await first.cleanup?.()
   }
 })
