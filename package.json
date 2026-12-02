@@ -1,6 +1,6 @@
 {
   "name": "opencode-any-sandbox",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "OpenCode plugin that runs the agent's shell commands inside the sandbox you choose: tartaros or sandbox-runtime (srt)",
   "type": "module",
   "license": "Apache-2.0",

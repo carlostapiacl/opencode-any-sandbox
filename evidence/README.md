@@ -44,7 +44,7 @@ test (else `PATH`'s, when it is older):
 - `.claude`, `.opencode`, `.agents`, `opencode.json` and `.git/hooks` cannot be written from the shell, at the root and
   in any subdirectory (`pkg/.opencode/x.md`, `a/b/c/d/.opencode/agents/x.md`, `lib/.git/hooks/pre-commit`), into one that
   already exists or by creating it, also with `mv`; `pkg/opencode.json.bak` or `pkg/my.opencode` stay writable;
-- a tartaros that does not apply patterns in `--write-deny` (before 0.1.0-alpha.29) blocks commands in `enforce`, with its
+- a tartaros that does not apply patterns in `--write-deny` (before 0.1.0-alpha.30) blocks commands in `enforce`, with its
   version and the one it needs, and runs them unconfined, saying so, in `permissive`;
 - a secret listed in `extraDenyRead` cannot be read;
 - no network, and with `allowDomains` only the listed domain answers;
@@ -71,3 +71,4 @@ test (else `PATH`'s, when it is older):
 | 2026-11-30 | Kali Linux 7.1 | 0.1.0-alpha.27 | 0.0.83 | 25 of 25 |
 | 2026-12-01 | macOS 15 | 0.1.0-alpha.18 | 0.0.83 | 34 of 34 |
 | 2026-12-01 | macOS 15 | build of [tartaros#80](https://github.com/carlostapiacl/tartaros/pull/80) (reports 0.1.0-alpha.28); for the refusal, an installed 0.1.0-alpha.28 without it | 0.0.83 | 39 of 39 |
+| 2026-12-02 | macOS 15 | 0.1.0-alpha.32 (release binary); for the refusal, an installed 0.1.0-alpha.28 | 0.0.83 | 39 of 39 |

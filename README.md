@@ -29,7 +29,7 @@ flowchart LR
 { "plugins": ["opencode-any-sandbox"] }
 ```
 
-Then install the engine: `npm i -g @carlostapiacl/tartaros` (the default; 0.1.0-alpha.29 or later (por confirmar)) or
+Then install the engine: `npm i -g @carlostapiacl/tartaros` (the default; 0.1.0-alpha.30 or later) or
 `npm i -g @anthropic-ai/sandbox-runtime`.
 
 ## What a command can and cannot do
@@ -92,7 +92,7 @@ Plain JSON, no comments. An unknown key or a bad value blocks every command, wit
 | Linux | Landlock and seccomp, nothing else to install | bubblewrap; needs `bwrap`, `rg` and `socat` |
 | network | none, a domain allowlist, or all | none or a domain allowlist |
 | environment | scrubbed to a safe allowlist | passed through |
-| version | 0.1.0-alpha.29 or later (por confirmar) | tested with 0.0.83 |
+| version | 0.1.0-alpha.30 or later | tested with 0.0.83 |
 
 Windows is next. Today commands are blocked there.
 
@@ -101,7 +101,7 @@ Windows is next. Today commands are blocked there.
 - Only the shell tool is confined. MCP servers, formatters, LSPs and your own terminal run as before.
 - A plugin that rewrites the same shell invocation after this one could undo it.
 - The names in subdirectories are protected with glob patterns (`<project>/**/.opencode` and `<project>/**/.opencode/**`,
-  and the same for each name). tartaros applies a pattern given to `--write-deny` from 0.1.0-alpha.29 (por confirmar);
+  and the same for each name). tartaros applies a pattern given to `--write-deny` from 0.1.0-alpha.30;
   earlier versions took it as a literal path and protected nothing with it, so the plugin asks tartaros (`tartaros why`)
   before starting and, with one that does not apply it, blocks commands in `enforce` (and runs them unconfined, saying
   so, in `permissive`). srt applies the patterns on macOS; on Linux, with bubblewrap, it has not been tested yet.

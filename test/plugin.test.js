@@ -10,7 +10,7 @@ import { plugin, resourcePath } from "../dist/index.js"
 
 const have = (bin) => spawnSync("/bin/sh", ["-c", `command -v ${bin}`]).status === 0
 const onPath = (bin) => (have(bin) ? realpathSync(execFileSync("/bin/sh", ["-c", `command -v ${bin}`], { encoding: "utf8" }).trim()) : undefined)
-// Whether a tartaros applies a pattern given to --write-deny (0.1.0-alpha.29 and later): asked the way the plugin asks.
+// Whether a tartaros applies a pattern given to --write-deny (0.1.0-alpha.30 and later): asked the way the plugin asks.
 const appliesPatterns = (bin) => {
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "oas-why-")))
   const r = spawnSync(bin, ["why", "write", `${dir}/a/zz/f`, "--write", dir, "--write-deny", `${dir}/**/zz/**`], { encoding: "utf8" })
@@ -600,10 +600,10 @@ function oldTartaros() {
 test("a tartaros that does not apply --write-deny patterns blocks commands in enforce", async () => {
   const h = await harness("tartaros", { bin: oldTartaros() })
   try {
-    await assert.rejects(h.sh("echo hi"), /checking its version: tartaros 0\.1\.0-alpha\.28 \(fake\) does not apply patterns in --write-deny.*0\.1\.0-alpha\.29.*Command blocked/)
+    await assert.rejects(h.sh("echo hi"), /checking its version: tartaros 0\.1\.0-alpha\.28 \(fake\) does not apply patterns in --write-deny.*0\.1\.0-alpha\.30.*Command blocked/)
     const status = await h.hooks.rpc.handlers.status()
     assert.equal(status.state, "blocked")
-    assert.match(h.tools.shell.description, /0\.1\.0-alpha\.29/)
+    assert.match(h.tools.shell.description, /0\.1\.0-alpha\.30/)
   } finally {
     await h.cleanup?.()
   }
@@ -619,7 +619,7 @@ test("a tartaros that does not apply --write-deny patterns runs unconfined, and 
   }
 })
 
-test("the installed tartaros, when older, is refused with its version", { skip: !OLD_TARTAROS && "no tartaros older than 0.1.0-alpha.29 here (set OAS_TARTAROS_OLD)" }, async () => {
+test("the installed tartaros, when older, is refused with its version", { skip: !OLD_TARTAROS && "no tartaros older than 0.1.0-alpha.30 here (set OAS_TARTAROS_OLD)" }, async () => {
   const version = execFileSync(OLD_TARTAROS, ["--version"], { encoding: "utf8" }).trim()
   const h = await harness("tartaros", { bin: OLD_TARTAROS })
   try {

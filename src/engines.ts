@@ -147,11 +147,11 @@ export async function build(config: Config, executable: string, policy: Policy, 
 }
 
 /** The first tartaros that applies a pattern given to `--write-deny`. Older ones take it as a literal path, silently. */
-export const TARTAROS_MIN = "0.1.0-alpha.29"
+export const TARTAROS_MIN = "0.1.0-alpha.30"
 
 /**
  * Asks tartaros, without running anything, whether a pattern given to `--write-deny` denies a path it matches. Versions
- * before 0.1.0-alpha.29 answer "allowed": they take the pattern as a literal path and protect nothing with it. The answer
+ * before 0.1.0-alpha.30 answer "allowed": they take the pattern as a literal path and protect nothing with it. The answer
  * is the capability itself, so a build that still reports an older version number is judged by what it does.
  */
 export async function checkPatterns(executable: string, dir: string) {
