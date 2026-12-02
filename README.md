@@ -4,7 +4,7 @@
 [![OpenCode V2](https://img.shields.io/badge/OpenCode-V2%20%E2%89%A5%202.2.6-black)](https://opencode.ai)
 [![Engines](https://img.shields.io/badge/engines-tartaros%20%7C%20srt-6B7BFF)](#engines)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey)](#engines)
-[![Tests](https://img.shields.io/badge/tests-34%2F34%20on%20macOS-brightgreen)](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md)
+[![Tests](https://img.shields.io/badge/tests-39%2F39%20on%20macOS-brightgreen)](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md)
 
 An [OpenCode](https://opencode.ai) plugin that runs the agent's shell commands inside the sandbox you choose:
 [tartaros](https://github.com/carlostapiacl/tartaros) or Anthropic's
@@ -29,17 +29,18 @@ flowchart LR
 { "plugins": ["opencode-any-sandbox"] }
 ```
 
-Then install the engine: `npm i -g @carlostapiacl/tartaros` (the default) or `npm i -g @anthropic-ai/sandbox-runtime`.
+Then install the engine: `npm i -g @carlostapiacl/tartaros` (the default; 0.1.0-alpha.29 or later (por confirmar)) or
+`npm i -g @anthropic-ai/sandbox-runtime`.
 
 ## What a command can and cannot do
 
 - It writes to the project and to a private `$TMPDIR`, and nowhere else. The project is the checkout's root, also for a
   session whose directory is a subdirectory of it.
-- It cannot touch `.opencode`, `.claude`, `.agents`, `.codex`, `opencode.json(c)`, `.git/hooks` or `.git/config` at the
-  project's root, in the session's directory or in any directory between them, so it cannot plant a skill, a plugin or
-  a git hook that runs later outside the sandbox. The `write`, `edit` and `patch` tools are denied the same names in any
-  subdirectory of the project, also through a symlink or another letter case. `cd` and `opencode.session.move` cannot
-  enter them, and in a session that is already inside one, commands are blocked.
+- It cannot touch `.opencode`, `.claude`, `.agents`, `.codex`, `opencode.json(c)`, `.git/hooks` or `.git/config`, at
+  the project's root or in any subdirectory of it, so it cannot plant a skill, a plugin or a git hook that runs later
+  outside the sandbox. The `write`, `edit` and `patch` tools are denied the same names, also through a symlink or another
+  letter case. `cd` and `opencode.session.move` cannot enter them, and in a session that is already inside one, commands
+  are blocked.
 - It cannot read `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.npmrc` or OpenCode's own
   data.
 - It has no network, unless you list domains.
@@ -91,6 +92,7 @@ Plain JSON, no comments. An unknown key or a bad value blocks every command, wit
 | Linux | Landlock and seccomp, nothing else to install | bubblewrap; needs `bwrap`, `rg` and `socat` |
 | network | none, a domain allowlist, or all | none or a domain allowlist |
 | environment | scrubbed to a safe allowlist | passed through |
+| version | 0.1.0-alpha.29 or later (por confirmar) | tested with 0.0.83 |
 
 Windows is next. Today commands are blocked there.
 
@@ -98,11 +100,13 @@ Windows is next. Today commands are blocked there.
 
 - Only the shell tool is confined. MCP servers, formatters, LSPs and your own terminal run as before.
 - A plugin that rewrites the same shell invocation after this one could undo it.
-- The sandbox gets fixed paths, so for the shell those names are read-only from the session's directory up to the
-  project's root, not in the subdirectories below it. OpenCode loads a subdirectory's `.opencode` for a session whose
-  directory is that one or below it, and `opencode.session.move` puts a session there without asking: a command can
-  write `pkg/.opencode/agents/x.md`, and an agent loaded from it runs once the session moves to `pkg`. The file tools
-  are denied those names at any depth.
+- The names in subdirectories are protected with glob patterns (`<project>/**/.opencode` and `<project>/**/.opencode/**`,
+  and the same for each name). tartaros applies a pattern given to `--write-deny` from 0.1.0-alpha.29 (por confirmar);
+  earlier versions took it as a literal path and protected nothing with it, so the plugin asks tartaros (`tartaros why`)
+  before starting and, with one that does not apply it, blocks commands in `enforce` (and runs them unconfined, saying
+  so, in `permissive`). srt applies the patterns on macOS; on Linux, with bubblewrap, it has not been tested yet.
+- A project or `write` directory whose path holds a glob character (`* ? [ ] { }`) cannot be written as a pattern: the
+  sandbox does not start there.
 - OpenCode's experimental remote machines are not supported yet.
 
 ## How it works

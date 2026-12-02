@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { PROTECTED_NAMES, configDirectory, load, type Config } from "./config.js"
 import { STATUS, type Blocked, type Status } from "./rpc.js"
-import { build, launcher, policy as buildPolicy, probe, resolveExecutable, type Engine, type Policy } from "./engines.js"
+import { build, checkPatterns, launcher, policy as buildPolicy, probe, resolveExecutable, type Engine, type Policy } from "./engines.js"
 
 export { STATUS } from "./rpc.js"
 export type { Status, Blocked } from "./rpc.js"
@@ -162,6 +162,10 @@ async function prepare({ root, here, inside }: Anchor): Promise<State> {
     made.push(scratch)
     stage = "finding the engine"
     const executable = await resolveExecutable(config)
+    if (config.engine === "tartaros") {
+      stage = "checking its version"
+      await checkPatterns(executable, privateDir)
+    }
     stage = "building the policy"
     const policy = await buildPolicy(config, root, scratch, here)
     const engine = await build(config, executable, policy, privateDir)

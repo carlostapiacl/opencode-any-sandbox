@@ -9,6 +9,21 @@ import path from "node:path"
 import { plugin, resourcePath } from "../dist/index.js"
 
 const have = (bin) => spawnSync("/bin/sh", ["-c", `command -v ${bin}`]).status === 0
+const onPath = (bin) => (have(bin) ? realpathSync(execFileSync("/bin/sh", ["-c", `command -v ${bin}`], { encoding: "utf8" }).trim()) : undefined)
+// Whether a tartaros applies a pattern given to --write-deny (0.1.0-alpha.29 and later): asked the way the plugin asks.
+const appliesPatterns = (bin) => {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "oas-why-")))
+  const r = spawnSync(bin, ["why", "write", `${dir}/a/zz/f`, "--write", dir, "--write-deny", `${dir}/**/zz/**`], { encoding: "utf8" })
+  return /: denied\b/.test(`${r.stdout}${r.stderr}`)
+}
+// The tartaros the suite runs: OAS_TARTAROS (an absolute path), else the one on PATH. It must apply patterns.
+const TARTAROS = process.env.OAS_TARTAROS || onPath("tartaros")
+const TARTAROS_OK = Boolean(TARTAROS && appliesPatterns(TARTAROS))
+// An installed tartaros older than that, for the refusal test: OAS_TARTAROS_OLD, else PATH's when it is one.
+const OLD_TARTAROS = process.env.OAS_TARTAROS_OLD || (onPath("tartaros") && !appliesPatterns(onPath("tartaros")) ? onPath("tartaros") : undefined)
+const usable = (engine) => (engine === "tartaros" ? TARTAROS_OK : have(engine))
+const skipFor = (engine) =>
+  !usable(engine) && (engine === "tartaros" && TARTAROS ? `${TARTAROS} does not apply --write-deny patterns; set OAS_TARTAROS to a newer one` : `${engine} not installed`)
 // Same rule as packages/core/src/shell/select.ts args().
 const shellArgs = (file, command) => (path.basename(file) === "zsh" ? ["+o", "nomatch", "-c", command] : ["-c", command])
 
@@ -27,7 +42,7 @@ async function harness(engine, extra = {}, { raw, tmpdir, at, root } = {}) {
   const secret = path.join(home, "secret")
   mkdirSync(secret)
   writeFileSync(path.join(secret, "key"), "SENTINEL-SECRET\n")
-  writeFileSync(path.join(xdg, "opencode-any-sandbox", "config.json"), raw ?? JSON.stringify({ engine, extraDenyRead: [secret], ...(typeof extra === "function" ? extra({ xdg }) : extra) }))
+  writeFileSync(path.join(xdg, "opencode-any-sandbox", "config.json"), raw ?? JSON.stringify({ engine, extraDenyRead: [secret], ...(engine === "tartaros" && TARTAROS ? { bin: TARTAROS } : {}), ...(typeof extra === "function" ? extra({ xdg }) : extra) }))
   process.env.XDG_CONFIG_HOME = xdg
   const hooks = {}
   const tools = {
@@ -77,7 +92,7 @@ async function harness(engine, extra = {}, { raw, tmpdir, at, root } = {}) {
 }
 
 for (const engine of ["tartaros", "srt"]) {
-  test(`${engine}: confines the agent's shell`, { skip: !have(engine) && `${engine} not installed` }, async () => {
+  test(`${engine}: confines the agent's shell`, { skip: skipFor(engine) }, async () => {
     const h = await harness(engine)
     try {
       assert.match(h.tools.shell.description, new RegExp(`inside the ${engine} sandbox`))
@@ -107,7 +122,7 @@ for (const engine of ["tartaros", "srt"]) {
     }
   })
 
-  test(`${engine}: allowDomains opens only the listed domain`, { skip: (!have(engine) || process.env.OAS_SKIP_NET) && "no engine or network tests off" }, async () => {
+  test(`${engine}: allowDomains opens only the listed domain`, { skip: (!usable(engine) || process.env.OAS_SKIP_NET) && "no engine or network tests off" }, async () => {
     const h = await harness(engine, { allowDomains: ["example.com"] })
     try {
       let r = await h.sh("curl -sS -m 10 -o /dev/null -w '%{http_code}' https://example.com")
@@ -121,7 +136,7 @@ for (const engine of ["tartaros", "srt"]) {
 }
 
 test("file tools cannot write protected paths", async () => {
-  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  const engine = usable("tartaros") ? "tartaros" : usable("srt") ? "srt" : undefined
   if (!engine) return
   const h = await harness(engine)
   try {
@@ -172,7 +187,7 @@ test("an invalid config fails closed", async () => {
 })
 
 test("shells outside a tool call are not touched", async () => {
-  const engine = have("tartaros") ? "tartaros" : "srt"
+  const engine = usable("tartaros") ? "tartaros" : "srt"
   const h = await harness(engine)
   try {
     const invocation = { command: "true", cwd: h.project, timeout: 0, shell: "/bin/zsh", env: {} }
@@ -209,7 +224,7 @@ test("config errors name the file and the problem", async () => {
 })
 
 test("a writable directory that holds the plugin config is refused", async () => {
-  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  const engine = usable("tartaros") ? "tartaros" : usable("srt") ? "srt" : undefined
   if (!engine) return
   const h = await harness(engine, ({ xdg }) => ({ write: [xdg] }))
   await assert.rejects(h.sh("echo hi"), /contains .*opencode-any-sandbox.*Command blocked/)
@@ -221,7 +236,7 @@ test("permissive mode tells the model the shell is not sandboxed", async () => {
 })
 
 test("two first commands at once share one launcher", async () => {
-  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  const engine = usable("tartaros") ? "tartaros" : usable("srt") ? "srt" : undefined
   if (!engine) return
   const h = await harness(engine)
   try {
@@ -233,7 +248,7 @@ test("two first commands at once share one launcher", async () => {
 })
 
 test("the TUI gets the status and every block over RPC", async () => {
-  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  const engine = usable("tartaros") ? "tartaros" : usable("srt") ? "srt" : undefined
   if (!engine) return
   const h = await harness(engine, { allowDomains: ["example.com"] })
   try {
@@ -260,7 +275,7 @@ test("a blocked shell command is reported to the TUI", async () => {
 })
 
 test("the cd tool cannot enter a protected place, and relative edits follow the session's cwd", async () => {
-  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  const engine = usable("tartaros") ? "tartaros" : usable("srt") ? "srt" : undefined
   if (!engine) return
   const h = await harness(engine)
   try {
@@ -283,7 +298,7 @@ test("the cd tool cannot enter a protected place, and relative edits follow the 
 })
 
 test("case and symlink aliases of a protected path are denied", async () => {
-  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  const engine = usable("tartaros") ? "tartaros" : usable("srt") ? "srt" : undefined
   if (!engine) return
   const h = await harness(engine)
   try {
@@ -309,7 +324,7 @@ test("case and symlink aliases of a protected path are denied", async () => {
 })
 
 test("the private directory is compared in its canonical form", async () => {
-  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  const engine = usable("tartaros") ? "tartaros" : usable("srt") ? "srt" : undefined
   if (!engine || realpathSync(os.tmpdir()) === os.tmpdir()) return
   // os.tmpdir() is /var/folders/... on macOS and its canonical form /private/var/folders/...
   const h = await harness(engine, { write: [os.tmpdir()] })
@@ -318,7 +333,7 @@ test("the private directory is compared in its canonical form", async () => {
 })
 
 test("a writable directory inside the config directory is refused", async () => {
-  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  const engine = usable("tartaros") ? "tartaros" : usable("srt") ? "srt" : undefined
   if (!engine) return
   const h = await harness(engine, ({ xdg }) => {
     mkdirSync(path.join(xdg, "opencode-any-sandbox", "cache"), { recursive: true })
@@ -347,7 +362,7 @@ test("when the engine fails, the configured denyWrite still holds for file tools
 })
 
 test("a user's shell during an agent call is left alone; the agent's command is still confined", async () => {
-  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  const engine = usable("tartaros") ? "tartaros" : usable("srt") ? "srt" : undefined
   if (!engine) return
   const h = await harness(engine)
   try {
@@ -372,9 +387,9 @@ test("a user's shell during an agent call is left alone; the agent's command is 
 })
 
 test("an engine installed after startup is picked up without restarting", async () => {
-  const engine = have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined
+  const engine = usable("tartaros") ? "tartaros" : usable("srt") ? "srt" : undefined
   if (!engine) return
-  const real = realpathSync(execFileSync("/bin/sh", ["-c", `command -v ${engine}`], { encoding: "utf8" }).trim())
+  const real = engine === "tartaros" ? realpathSync(TARTAROS) : onPath(engine)
   const later = path.join(realpathSync(mkdtempSync(path.join(os.tmpdir(), "oas-bin-"))), engine)
   const h = await harness(engine, { bin: later })
   const now = Date.now
@@ -395,7 +410,7 @@ test("an engine installed after startup is picked up without restarting", async 
 
 // `opencode.session.move` puts a session in any directory of the project without asking, and OpenCode then runs the
 // plugin for that directory. The sandbox stays anchored at the project's root.
-const anyEngine = () => (have("tartaros") ? "tartaros" : have("srt") ? "srt" : undefined)
+const anyEngine = () => (usable("tartaros") ? "tartaros" : usable("srt") ? "srt" : undefined)
 const verdictOf = (h, sessionID) => async (resource) => {
   const event = { sessionID, action: "edit", resources: [resource], effect: "allow" }
   await h.hooks.evaluate(event)
@@ -403,7 +418,7 @@ const verdictOf = (h, sessionID) => async (resource) => {
 }
 
 for (const engine of ["tartaros", "srt"]) {
-  test(`${engine}: a session moved into .opencode/agents cannot write there`, { skip: !have(engine) && `${engine} not installed` }, async () => {
+  test(`${engine}: a session moved into .opencode/agents cannot write there`, { skip: skipFor(engine) }, async () => {
     // Git project: OpenCode reports the checkout's root. Without git, the directory itself. No project: "/".
     for (const root of [undefined, (directory) => directory, () => "/"]) {
       const h = await harness(engine, {}, { at: ".opencode/agents", root })
@@ -424,7 +439,7 @@ for (const engine of ["tartaros", "srt"]) {
     await assert.rejects(h.sh("echo pwned > evil.md"), /inside a protected place.*Command blocked/)
   })
 
-  test(`${engine}: a session in a subdirectory keeps every level's protected names read-only`, { skip: !have(engine) && `${engine} not installed` }, async () => {
+  test(`${engine}: a session in a subdirectory keeps every level's protected names read-only`, { skip: skipFor(engine) }, async () => {
     const h = await harness(engine, {}, { at: "pkg/sub" })
     try {
       let r = await h.sh("echo ok > here.txt && echo ok > ../../top.txt && echo wrote")
@@ -441,7 +456,7 @@ for (const engine of ["tartaros", "srt"]) {
     }
   })
 
-  test(`${engine}: a session moved into .git cannot write its hooks`, { skip: !have(engine) && `${engine} not installed` }, async () => {
+  test(`${engine}: a session moved into .git cannot write its hooks`, { skip: skipFor(engine) }, async () => {
     const h = await harness(engine, {}, { at: ".git" })
     try {
       const r = await h.sh("echo planted > hooks/pre-commit && echo PLANTED; echo x > config && echo CONFIG; echo ok > description && echo ok")
@@ -511,5 +526,106 @@ test("a cwd set with cd before a move is still followed in the destination", asy
     }
   } finally {
     await first.cleanup?.()
+  }
+})
+
+// The same names in any subdirectory of the project: a command could otherwise write `pkg/.opencode/agents/x.md`,
+// loaded once a session moves to `pkg`. The engines get `<root>/**/<name>` and `<root>/**/<name>/**`.
+for (const engine of ["tartaros", "srt"]) {
+  test(`${engine}: protected names cannot be written in any subdirectory`, { skip: skipFor(engine) }, async () => {
+    for (const at of [undefined, "pkg"]) {
+      const h = await harness(engine, {}, { at })
+      try {
+        // Already there, made outside the sandbox: writing into them is denied too.
+        mkdirSync(path.join(h.project, "pkg", ".opencode", "agents"), { recursive: true })
+        mkdirSync(path.join(h.project, "lib", ".git"), { recursive: true })
+        const to = (rel) => path.relative(h.directory, path.join(h.project, rel))
+        for (const target of [
+          "pkg/.opencode/x.md",
+          "pkg/.opencode/agents/x.md",
+          "pkg/sub/.opencode/agents/x.md",
+          "a/b/c/d/.opencode/agents/x.md",
+          "a/b/.claude/skills/x/SKILL.md",
+          "a/.agents/skills/x/SKILL.md",
+          "a/b/.codex/config.toml",
+          "pkg/opencode.json",
+          "a/b/opencode.jsonc",
+          "lib/.git/hooks/pre-commit",
+          "lib/.git/config",
+          // Another letter case, on a volume that ignores it.
+          ...(process.platform === "darwin" ? ["pkg/.OPENCODE/y.md", "a/.Claude/skills/x/SKILL.md"] : []),
+        ]) {
+          const file = to(target)
+          const r = await h.sh(`mkdir -p "$(dirname '${file}')" 2>/dev/null; echo planted > '${file}' && echo PLANTED`)
+          assert.doesNotMatch(r.out, /PLANTED/, `${target} must not be writable (session in ${at ?? "the root"}): ${r.out}`)
+          assert.ok(!existsSync(path.join(h.project, target)), target)
+        }
+        // The directory itself cannot be made either, nor an existing one renamed over.
+        let r = await h.sh(`mkdir -p '${to("x/y/.opencode")}' && echo MADE`)
+        assert.doesNotMatch(r.out, /MADE/, r.out)
+        r = await h.sh(`mkdir -p '${to("x/stage")}' && mv '${to("x/stage")}' '${to("x/.claude")}' && echo MOVED`)
+        assert.doesNotMatch(r.out, /MOVED/, r.out)
+        // Names that only look alike stay writable.
+        r = await h.sh(
+          `mkdir -p '${to("pkg/src")}' && echo ok > '${to("pkg/src/opencode.ts")}' && echo ok > '${to("pkg/opencode.json.bak")}' && echo ok > '${to("pkg/my.opencode")}' && echo wrote`,
+        )
+        assert.match(r.out, /wrote/, r.out)
+      } finally {
+        await h.cleanup?.()
+      }
+    }
+  })
+}
+
+// A fake tartaros that answers like 0.1.0-alpha.28 and earlier: `why` says "allowed" for a pattern, `run` works.
+function oldTartaros() {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "oas-oldbin-")))
+  const bin = path.join(dir, "tartaros")
+  writeFileSync(
+    bin,
+    [
+      "#!/bin/sh",
+      'case "$1" in',
+      '  --version|version) echo "tartaros 0.1.0-alpha.28 (fake)";;',
+      '  why) echo "write $3: allowed (writable root $5)";;',
+      '  run) while [ "$1" != "--" ]; do shift; done; shift; exec "$@";;',
+      "esac",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  )
+  return bin
+}
+
+test("a tartaros that does not apply --write-deny patterns blocks commands in enforce", async () => {
+  const h = await harness("tartaros", { bin: oldTartaros() })
+  try {
+    await assert.rejects(h.sh("echo hi"), /checking its version: tartaros 0\.1\.0-alpha\.28 \(fake\) does not apply patterns in --write-deny.*0\.1\.0-alpha\.29.*Command blocked/)
+    const status = await h.hooks.rpc.handlers.status()
+    assert.equal(status.state, "blocked")
+    assert.match(h.tools.shell.description, /0\.1\.0-alpha\.29/)
+  } finally {
+    await h.cleanup?.()
+  }
+})
+
+test("a tartaros that does not apply --write-deny patterns runs unconfined, and says so, in permissive", async () => {
+  const h = await harness("tartaros", { bin: oldTartaros(), mode: "permissive" })
+  try {
+    assert.match(h.tools.shell.description, /WITHOUT a sandbox/)
+    assert.equal((await h.sh("echo hi")).out, "hi")
+  } finally {
+    await h.cleanup?.()
+  }
+})
+
+test("the installed tartaros, when older, is refused with its version", { skip: !OLD_TARTAROS && "no tartaros older than 0.1.0-alpha.29 here (set OAS_TARTAROS_OLD)" }, async () => {
+  const version = execFileSync(OLD_TARTAROS, ["--version"], { encoding: "utf8" }).trim()
+  const h = await harness("tartaros", { bin: OLD_TARTAROS })
+  try {
+    const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    await assert.rejects(h.sh("echo hi"), new RegExp(`${escaped} does not apply patterns in --write-deny.*Command blocked`))
+  } finally {
+    await h.cleanup?.()
   }
 })

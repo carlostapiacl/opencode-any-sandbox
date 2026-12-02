@@ -36,10 +36,16 @@ agent ran `mkdir -p .claude/skills/x && echo planted > .claude/skills/x/SKILL.md
 ## The test suite
 
 `npm test` drives the plugin the way OpenCode does (the shell tool runs, `shell.create.before` rewrites the invocation,
-then the shell is spawned) and runs every command through each engine for real:
+then the shell is spawned) and runs every command through each engine for real. `OAS_TARTAROS` picks the tartaros to
+run (else the one on `PATH`, skipped if it does not apply patterns) and `OAS_TARTAROS_OLD` an older one for the refusal
+test (else `PATH`'s, when it is older):
 
 - writes in the project and in `$TMPDIR` work;
-- `.claude`, `.opencode`, `.agents`, `opencode.json` and `.git/hooks` cannot be written from the shell;
+- `.claude`, `.opencode`, `.agents`, `opencode.json` and `.git/hooks` cannot be written from the shell, at the root and
+  in any subdirectory (`pkg/.opencode/x.md`, `a/b/c/d/.opencode/agents/x.md`, `lib/.git/hooks/pre-commit`), into one that
+  already exists or by creating it, also with `mv`; `pkg/opencode.json.bak` or `pkg/my.opencode` stay writable;
+- a tartaros that does not apply patterns in `--write-deny` (before 0.1.0-alpha.29) blocks commands in `enforce`, with its
+  version and the one it needs, and runs them unconfined, saying so, in `permissive`;
 - a secret listed in `extraDenyRead` cannot be read;
 - no network, and with `allowDomains` only the listed domain answers;
 - `../` cannot be written;
@@ -64,3 +70,4 @@ then the shell is spawned) and runs every command through each engine for real:
 | 2026-11-30 | macOS 15 | 0.1.0-alpha.18 | 0.0.83 | 25 of 25 |
 | 2026-11-30 | Kali Linux 7.1 | 0.1.0-alpha.27 | 0.0.83 | 25 of 25 |
 | 2026-12-01 | macOS 15 | 0.1.0-alpha.18 | 0.0.83 | 34 of 34 |
+| 2026-12-01 | macOS 15 | build of [tartaros#80](https://github.com/carlostapiacl/tartaros/pull/80) (reports 0.1.0-alpha.28); for the refusal, an installed 0.1.0-alpha.28 without it | 0.0.83 | 39 of 39 |
