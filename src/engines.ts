@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { access, constants, realpath, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { PROTECTED_NAMES, configDirectory, type Config, type EngineName } from "./config.js"
@@ -11,6 +11,9 @@ export interface Policy {
   scratch: string
   writable: string[]
   denyWrite: string[]
+  // Glob patterns, `<root>/**/<name>` and `<root>/**/<name>/**` for each protected name and writable root: the same
+  // names in every subdirectory, which fixed paths cannot cover. On macOS the first matches only the entry itself.
+  denyWritePatterns: string[]
   denyRead: string[]
   allowDomains: string[]
   network: "none" | "all"
@@ -39,20 +42,35 @@ async function canonical(value: string) {
   }
 }
 
-export async function policy(config: Config, project: string, scratch: string): Promise<Policy> {
+/**
+ * `project` is the project's root, the writable directory. `location` is the session's directory, the project itself
+ * or a directory inside it: OpenCode loads `.opencode`, `opencode.json` and the rest from there and from each directory
+ * above it, up to the root, so those names are read-only at every one of those levels.
+ */
+export async function policy(config: Config, project: string, scratch: string, location: string = project): Promise<Policy> {
   const root = await canonical(project)
   if (root === path.parse(root).root) throw new Error("the filesystem root cannot be the sandbox's project")
   const temp = await canonical(scratch)
   const writable = [...new Set([root, temp, ...(await Promise.all(config.write.map(canonical)))])]
+  // The session's directory and the directories between it and the root.
+  const levels: string[] = []
+  const here = await canonical(location)
+  if (contains(root, here)) for (let dir = here; dir !== root; dir = path.dirname(dir)) levels.push(dir)
   // The temp directory holds throwaway work (a scratch git repo, a build), so its names are not protected.
-  const protectedPaths = writable
-    .filter((item) => item !== temp)
-    .flatMap((item) => PROTECTED_NAMES.map((name) => path.join(item, name)))
+  const protectedPaths = [...writable.filter((item) => item !== temp), ...levels].flatMap((item) =>
+    PROTECTED_NAMES.map((name) => path.join(item, name)),
+  )
+  // A directory holding a glob character cannot be written as a pattern: it would match other paths and not this one.
+  const roots = writable.filter((item) => item !== temp)
+  const odd = roots.find((item) => /[*?[\]{}\\]/.test(item))
+  if (odd) throw new Error(`the writable directory ${odd} holds a glob character (* ? [ ] { } \\), so its subdirectories cannot be protected`)
+  const denyWritePatterns = roots.flatMap((item) => PROTECTED_NAMES.flatMap((name) => [`${item}/**/${name}`, `${item}/**/${name}/**`]))
   return {
     project: root,
     scratch: temp,
     writable,
     denyWrite: [...new Set([...protectedPaths, ...config.denyWrite])],
+    denyWritePatterns,
     denyRead: [...new Set(config.denyRead)],
     allowDomains: config.allowDomains,
     network: config.network,
@@ -97,7 +115,7 @@ export async function build(config: Config, executable: string, policy: Policy, 
   if (config.engine === "tartaros") {
     const prefix = [executable, "run"]
     for (const item of policy.writable) prefix.push("--write", item)
-    for (const item of policy.denyWrite) prefix.push("--write-deny", item)
+    for (const item of [...policy.denyWrite, ...policy.denyWritePatterns]) prefix.push("--write-deny", item)
     for (const item of policy.denyRead) prefix.push("--read-deny", item)
     for (const item of policy.allowDomains) prefix.push("--allow-domain", item)
     if (policy.network === "all") prefix.push("--net")
@@ -111,7 +129,7 @@ export async function build(config: Config, executable: string, policy: Policy, 
     settings,
     JSON.stringify(
       {
-        filesystem: { denyRead: policy.denyRead, allowWrite: policy.writable, denyWrite: policy.denyWrite },
+        filesystem: { denyRead: policy.denyRead, allowWrite: policy.writable, denyWrite: [...policy.denyWrite, ...policy.denyWritePatterns] },
         network: { allowedDomains: policy.allowDomains, deniedDomains: [] },
       },
       null,
@@ -126,6 +144,30 @@ export async function build(config: Config, executable: string, policy: Policy, 
     prefix: [executable, "--settings", settings, ...config.engineArgs, "--"],
     env: { CLAUDE_CODE_TMPDIR: policy.scratch },
   }
+}
+
+/** The first tartaros that applies a pattern given to `--write-deny`. Older ones take it as a literal path, silently. */
+export const TARTAROS_MIN = "0.1.0-alpha.30"
+
+/**
+ * Asks tartaros, without running anything, whether a pattern given to `--write-deny` denies a path it matches. Versions
+ * before 0.1.0-alpha.30 answer "allowed": they take the pattern as a literal path and protect nothing with it. The answer
+ * is the capability itself, so a build that still reports an older version number is judged by what it does.
+ */
+export async function checkPatterns(executable: string, dir: string) {
+  const marker = "opencode-any-sandbox-probe"
+  const args = ["why", "write", path.join(dir, "a", marker, "f"), "--write", dir, "--write-deny", `${dir}/**/${marker}/**`]
+  const out = await new Promise<string>((resolve) =>
+    execFile(executable, args, { timeout: 15_000, encoding: "utf8" }, (_error, stdout, stderr) => resolve(`${stdout}${stderr}`)),
+  )
+  if (/: denied\b/.test(out)) return
+  const version = await new Promise<string>((resolve) =>
+    execFile(executable, ["--version"], { timeout: 15_000, encoding: "utf8" }, (_error, stdout) => resolve(stdout.trim())),
+  )
+  throw new Error(
+    `${version || executable} does not apply patterns in --write-deny, so the protected names in subdirectories would stay writable; ` +
+      `it needs tartaros ${TARTAROS_MIN} or later (npm i -g @carlostapiacl/tartaros, or set "bin")`,
+  )
 }
 
 /**
