@@ -72,3 +72,4 @@ test (else `PATH`'s, when it is older):
 | 2026-12-01 | macOS 15 | 0.1.0-alpha.18 | 0.0.83 | 34 of 34 |
 | 2026-12-01 | macOS 15 | build of [tartaros#80](https://github.com/carlostapiacl/tartaros/pull/80) (reports 0.1.0-alpha.28); for the refusal, an installed 0.1.0-alpha.28 without it | 0.0.83 | 39 of 39 |
 | 2026-12-02 | macOS 15 | 0.1.0-alpha.32 (release binary); for the refusal, an installed 0.1.0-alpha.28 | 0.0.83 | 39 of 39 |
+| 2026-12-02 | Kali Linux 7.1 | 0.1.0-alpha.32 (release binary) | 0.0.83 (bubblewrap) | 38 of 38 run; 1 skipped: srt does not hold the names in other subdirectories on Linux (README Limits). With 0.1.2 every tartaros was refused on Linux: its probe used a name outside the trust-handoff set |

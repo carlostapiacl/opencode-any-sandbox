@@ -13,7 +13,7 @@ const onPath = (bin) => (have(bin) ? realpathSync(execFileSync("/bin/sh", ["-c",
 // Whether a tartaros applies a pattern given to --write-deny (0.1.0-alpha.30 and later): asked the way the plugin asks.
 const appliesPatterns = (bin) => {
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "oas-why-")))
-  const r = spawnSync(bin, ["why", "write", `${dir}/a/zz/f`, "--write", dir, "--write-deny", `${dir}/**/zz/**`], { encoding: "utf8" })
+  const r = spawnSync(bin, ["why", "write", `${dir}/a/.opencode/f`, "--write", dir, "--write-deny", `${dir}/**/.opencode/**`], { encoding: "utf8" })
   return /: denied\b/.test(`${r.stdout}${r.stderr}`)
 }
 // The tartaros the suite runs: OAS_TARTAROS (an absolute path), else the one on PATH. It must apply patterns.
@@ -532,7 +532,9 @@ test("a cwd set with cd before a move is still followed in the destination", asy
 // The same names in any subdirectory of the project: a command could otherwise write `pkg/.opencode/agents/x.md`,
 // loaded once a session moves to `pkg`. The engines get `<root>/**/<name>` and `<root>/**/<name>/**`.
 for (const engine of ["tartaros", "srt"]) {
-  test(`${engine}: protected names cannot be written in any subdirectory`, { skip: skipFor(engine) }, async () => {
+  // srt on Linux (bubblewrap) holds none of these below the levels the plugin names (README Limits): a known gap.
+  const known = engine === "srt" && process.platform === "linux" && "srt on Linux does not apply the patterns below the session's levels (README Limits)"
+  test(`${engine}: protected names cannot be written in any subdirectory`, { skip: skipFor(engine) || known }, async () => {
     for (const at of [undefined, "pkg"]) {
       const h = await harness(engine, {}, { at })
       try {
