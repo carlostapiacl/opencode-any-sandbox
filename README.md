@@ -104,7 +104,12 @@ Windows is next. Today commands are blocked there.
   and the same for each name). tartaros applies a pattern given to `--write-deny` from 0.1.0-alpha.30;
   earlier versions took it as a literal path and protected nothing with it, so the plugin asks tartaros (`tartaros why`)
   before starting and, with one that does not apply it, blocks commands in `enforce` (and runs them unconfined, saying
-  so, in `permissive`). srt applies the patterns on macOS; on Linux, with bubblewrap, it has not been tested yet.
+  so, in `permissive`). On Linux tartaros holds a new match of such a pattern where its own trust-handoff set holds the
+  name, which covers `.opencode`, `.agents`, `.codex`, `opencode.json(c)`, `.git/hooks`, `.git/config` and what Claude
+  Code loads from `.claude` (`settings*.json`, `commands`, `agents`, `skills`, `hooks`); another new file in a nested
+  `.claude` is writable there. srt applies the patterns on macOS. **On Linux srt protects the names only at the project's
+  root and at each level up to the session's directory**: in any other subdirectory (`pkg/.opencode/agents`) a command can
+  write them, measured with srt 0.0.83 and bubblewrap on 2026-12-02. Use tartaros on Linux for that.
 - A project or `write` directory whose path holds a glob character (`* ? [ ] { }`) cannot be written as a pattern: the
   sandbox does not start there.
 - OpenCode's experimental remote machines are not supported yet.
