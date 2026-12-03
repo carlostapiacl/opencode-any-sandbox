@@ -155,7 +155,9 @@ export const TARTAROS_MIN = "0.1.0-alpha.30"
  * is the capability itself, so a build that still reports an older version number is judged by what it does.
  */
 export async function checkPatterns(executable: string, dir: string) {
-  const marker = "opencode-any-sandbox-probe"
+  // A protected name, not an arbitrary one: on Linux tartaros holds a new match of a `**` pattern only where its
+  // trust-handoff set holds that name (docs/limits.md), which covers every name the plugin protects but not a made-up one.
+  const marker = ".opencode"
   const args = ["why", "write", path.join(dir, "a", marker, "f"), "--write", dir, "--write-deny", `${dir}/**/${marker}/**`]
   const out = await new Promise<string>((resolve) =>
     execFile(executable, args, { timeout: 15_000, encoding: "utf8" }, (_error, stdout, stderr) => resolve(`${stdout}${stderr}`)),
