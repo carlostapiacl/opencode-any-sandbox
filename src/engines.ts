@@ -156,7 +156,7 @@ export const TARTAROS_MIN = "0.1.0-alpha.30"
  */
 export async function checkPatterns(executable: string, dir: string) {
   // A protected name, not an arbitrary one: on Linux tartaros holds a new match of a `**` pattern only where its
-  // trust-handoff set holds that name (docs/limits.md), which covers every name the plugin protects but not a made-up one.
+  // trust-handoff set holds that name (tartaros docs/limits.md), which covers every name the plugin protects but not a made-up one.
   const marker = ".opencode"
   const args = ["why", "write", path.join(dir, "a", marker, "f"), "--write", dir, "--write-deny", `${dir}/**/${marker}/**`]
   const out = await new Promise<string>((resolve) =>

@@ -41,8 +41,9 @@ Then install the engine: `npm i -g @carlostapiacl/tartaros` (the default; 0.1.0-
   outside the sandbox. The `write`, `edit` and `patch` tools are denied the same names, also through a symlink or another
   letter case. `cd` and `opencode.session.move` cannot enter them, and in a session that is already inside one, commands
   are blocked.
-- It cannot read `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.npmrc` or OpenCode's own
-  data.
+- It cannot read `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker/config.json`, `~/.netrc`, `~/.npmrc`,
+  `~/.pypirc`, `~/.config/gh`, `~/.config/gcloud`, `~/.azure` or OpenCode's own data and config (`denyRead` replaces
+  this list, `extraDenyRead` adds to it).
 - It has no network, unless you list domains.
 
 ## In the TUI
