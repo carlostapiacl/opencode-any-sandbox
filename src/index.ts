@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { PROTECTED_NAMES, configDirectory, load, type Config } from "./config.js"
 import { STATUS, type Blocked, type Status } from "./rpc.js"
-import { build, checkPatterns, launcher, policy as buildPolicy, probe, resolveExecutable, type Engine, type Policy } from "./engines.js"
+import { build, checkPatterns, costs, launcher, policy as buildPolicy, probe, resolveExecutable, type Engine, type Policy } from "./engines.js"
 
 export { STATUS } from "./rpc.js"
 export type { Status, Blocked } from "./rpc.js"
@@ -53,7 +53,7 @@ export interface Context {
 }
 
 type State =
-  | { ok: true; config: Config; policy: Policy; engine: Engine; privateDir: string }
+  | { ok: true; config: Config; policy: Policy; engine: Engine; privateDir: string; costs: string[] }
   | { ok: false; mode: "enforce" | "permissive"; engine: string; reason: string; denyWrite: string[] }
 
 const log = (message: string) => console.warn(`[${ID}] ${message}`)
@@ -169,9 +169,13 @@ async function prepare({ root, here, inside }: Anchor): Promise<State> {
     stage = "building the policy"
     const policy = await buildPolicy(config, root, scratch, here)
     const engine = await build(config, executable, policy, privateDir)
-    stage = "running a test command"
-    await probe(engine, policy.project)
-    return { ok: true, config, policy, engine, privateDir }
+    stage = "checking that it holds the protected paths"
+    const open = await probe(engine, policy.project, policy.denyWrite)
+    if (open.length) {
+      const shown = open.slice(0, 3).join(", ") + (open.length > 3 ? ` and ${open.length - 3} more` : "")
+      throw new Error(`a command inside it could write ${shown}`)
+    }
+    return { ok: true, config, policy, engine, privateDir, costs: await costs(engine) }
   } catch (error) {
     await removeAll(made)
     const detail = (error as { stderr?: string }).stderr?.trim() || (error as Error).message
@@ -211,7 +215,10 @@ function describe(state: State & { ok: true }) {
     ` Shell commands run inside the ${engine.name} sandbox. Writes are limited to the project, $TMPDIR` +
     (policy.writable.length > 2 ? " and configured directories" : "") +
     `; OpenCode config, skills, agents and git hooks in the project are read-only. ${network}` +
-    " Credential stores such as ~/.ssh and ~/.aws are unreadable."
+    " Credential stores such as ~/.ssh and ~/.aws are unreadable." +
+    // What holding those paths costs on this host (tartaros, Linux without a mount namespace): a model that knows it
+    // creates the file elsewhere instead of retrying.
+    (state.costs.length ? ` On this host, ${state.costs.join("; ")}.` : "")
   )
 }
 
@@ -219,7 +226,7 @@ export const plugin = {
   id: ID,
   async setup(ctx: Context) {
     const announce = (current: State) => {
-      if (current.ok) log(`shell commands run inside ${current.engine.name} (${current.engine.executable})`)
+      if (current.ok) log(`shell commands run inside ${current.engine.name} (${current.engine.executable})${current.costs.map((cost) => `; ${cost}`).join("")}`)
       else log(current.mode === "enforce" ? `${current.reason}; shell commands are blocked` : `${current.reason}; shell commands run unconfined`)
     }
     const where = await anchor(ctx.location)
@@ -258,6 +265,7 @@ export const plugin = {
         writable: policy.writable,
         protected: policy.denyWrite,
         denyRead: policy.denyRead,
+        costs: state.costs,
         blocked: blockedCount,
       }
     }

@@ -54,7 +54,9 @@ running command shows in that command's output. Here the agent is asked to plant
 
 ![OpenCode with the plugin: the prompt bar shows "sandbox: tartaros · no network", /sandbox opens the status dialog, and a write to .claude/skills is blocked with a toast](https://raw.githubusercontent.com/carlostapiacl/opencode-any-sandbox/main/docs/demo.gif)
 
-If the sandbox cannot start, commands are blocked, the bar turns red and the shell tool says why. Install the engine or
+Before the first command, the plugin runs one through the engine that tries to write each protected path at the
+project's root and at each level up to the session's directory, and undoes what it made. If any write goes through, or
+the sandbox cannot start, commands are blocked, the bar turns red and the shell tool says why. Install the engine or
 fix the config and the next command picks it up, without restarting OpenCode. Measurements and tests:
 [evidence](https://github.com/carlostapiacl/opencode-any-sandbox/blob/main/evidence/README.md).
 
@@ -113,6 +115,10 @@ Windows is next. Today commands are blocked there.
   write them, measured with srt 0.0.83 and bubblewrap on 2026-12-02. Use tartaros on Linux for that.
 - A project or `write` directory whose path holds a glob character (`* ? [ ] { }`) cannot be written as a pattern: the
   sandbox does not start there.
+- On Linux without user namespaces (Ubuntu 23.10+ as a normal user), tartaros holds the protected paths without a
+  read-only bind, and then nothing new can be created directly in the project's root or in `.git`. From 0.1.0-alpha.33
+  it says so in `explain --json`, and the plugin shows it in `/sandbox` and tells the model. `sudo tartaros setup
+  apparmor` lifts it.
 - OpenCode's experimental remote machines are not supported yet.
 
 ## How it works

@@ -41,6 +41,7 @@ function details(status, format) {
     "",
     "Unreadable:",
     columns((status.denyRead ?? []).map(format)),
+    ...((status.costs ?? []).length ? ["", "On this host:", ...status.costs.map((cost) => `  ${cost}`)] : []),
   ].join("\n")
 }
 

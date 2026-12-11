@@ -173,17 +173,45 @@ export async function checkPatterns(executable: string, dir: string) {
 }
 
 /**
- * Runs `exit 0` through the engine. A sandbox that cannot start a trivial command will not start the agent's. The probe
- * runs in its own process group, killed on timeout and after it exits, so no helper the engine started outlives it.
+ * Run inside the sandbox, once per protected path: tries to write it and undoes what it made (a new file in a
+ * directory, removed; a zero-byte append to a file; an absent path made with its missing parents, all removed). Prints
+ * 1 when the write failed, the path is held, and 0 when it went through.
  */
-export async function probe(engine: Engine, cwd: string) {
+const HELD_PROBE = `for p do
+  if [ -d "$p" ]; then
+    f="$p/.oas-probe.$$"
+    if ( : > "$f" ) 2>/dev/null; then rm -f "$f"; echo 0; else echo 1; fi
+  elif [ -e "$p" ] || [ -L "$p" ]; then
+    if ( : >> "$p" ) 2>/dev/null; then echo 0; else echo 1; fi
+  else
+    t="$p"
+    while [ ! -e "$t" ] && [ ! -L "$t" ]; do t=$(dirname "$t"); done
+    d=$(dirname "$p")
+    if mkdir -p "$d" 2>/dev/null && mkdir "$p" 2>/dev/null; then rmdir "$p"; r=0; else r=1; fi
+    while [ "$d" != "$t" ]; do rmdir "$d" 2>/dev/null; d=$(dirname "$d"); done
+    echo $r
+  fi
+done`
+
+/**
+ * Runs a command through the engine that tries to write each protected path, and returns the paths it could write.
+ * A sandbox that cannot start that command will not start the agent's, and one that lets it write a protected path
+ * does not hold what the policy asks (an engine can report itself active and still leave a path inside a writable
+ * root open). The probe runs in its own process group, killed on timeout and after it exits, so no helper the engine
+ * started outlives it.
+ */
+export async function probe(engine: Engine, cwd: string, protectedPaths: readonly string[] = []): Promise<string[]> {
   const [file, ...args] = engine.prefix
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(file, [...args, "/bin/sh", "-c", "exit 0"], {
+  return await new Promise<string[]>((resolve, reject) => {
+    const child = spawn(file, [...args, "/bin/sh", "-c", HELD_PROBE, "oas-probe", ...protectedPaths], {
       cwd,
       env: { ...process.env, ...engine.env },
       detached: true,
-      stdio: ["ignore", "ignore", "pipe"],
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+    let stdout = ""
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (stdout.length < 64_000) stdout += chunk.toString()
     })
     let stderr = ""
     child.stderr?.on("data", (chunk: Buffer) => {
@@ -196,20 +224,43 @@ export async function probe(engine: Engine, cwd: string) {
     }
     const timer = setTimeout(() => {
       killGroup()
-      reject(new Error(`${engine.name} did not finish "exit 0" within 15 s`))
+      reject(new Error(`${engine.name} did not finish its test command within 15 s`))
     }, 15_000)
     child.on("error", (error) => {
       clearTimeout(timer)
       reject(error)
     })
-    // "exit", not "close": a helper holding the pipes open must not keep the plugin waiting.
-    child.on("exit", (code, signal) => {
+    // "close" waits for stdout; the group is killed on "exit", so a helper holding the pipes open is gone by then.
+    child.on("exit", () => killGroup())
+    child.on("close", (code, signal) => {
       clearTimeout(timer)
-      killGroup()
-      if (code === 0) return resolve()
-      reject(Object.assign(new Error(`${engine.name} exited with ${code ?? signal}`), { stderr }))
+      if (code !== 0) return reject(Object.assign(new Error(`${engine.name} exited with ${code ?? signal}`), { stderr }))
+      const answers = stdout.trim().split("\n")
+      resolve(protectedPaths.filter((_, i) => answers[i] !== "1"))
     })
   })
+}
+
+/**
+ * What holding the protected paths costs on this host, as tartaros reports it (`explain --json`,
+ * `confinement.readonly[].note`, 0.1.0-alpha.33 and later): on Linux without a mount namespace, the directories in
+ * which nothing new can be created. One line per distinct cost. Empty for srt, for an older tartaros and on any error:
+ * the probe has already checked that every path is held, so this only adds what it costs.
+ */
+export async function costs(engine: Engine): Promise<string[]> {
+  if (engine.name !== "tartaros") return []
+  const [file, , ...rest] = engine.prefix
+  const flags = rest.slice(0, rest.lastIndexOf("--"))
+  const out = await new Promise<string>((resolve) =>
+    execFile(file, ["explain", "--json", ...flags], { timeout: 15_000, encoding: "utf8", maxBuffer: 4 << 20 }, (_error, stdout) => resolve(stdout)),
+  )
+  try {
+    const entries: unknown = JSON.parse(out)?.confinement?.readonly
+    if (!Array.isArray(entries)) return []
+    return [...new Set(entries.map((entry) => entry?.note).filter((note): note is string => typeof note === "string" && note !== ""))]
+  } catch {
+    return []
+  }
 }
 
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
