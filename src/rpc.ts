@@ -27,6 +27,8 @@ export interface Status {
   readonly writable?: readonly string[]
   readonly protected?: readonly string[]
   readonly denyRead?: readonly string[]
+  /** What holding the protected paths costs on this host, as the engine reports it (tartaros on Linux without a mount namespace). */
+  readonly costs?: readonly string[]
   readonly blocked: number
 }
 

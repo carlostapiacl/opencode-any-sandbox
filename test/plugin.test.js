@@ -631,3 +631,68 @@ test("the installed tartaros, when older, is refused with its version", { skip: 
     await h.cleanup?.()
   }
 })
+
+// A fake tartaros that applies patterns (`why` says denied) and runs commands as they are, so it holds nothing; with
+// `heldBy`, its run answers the plugin's probe itself, holding every path, and `explain --json` reports `costs`.
+function fakeTartaros({ heldBy = false, costs = [] } = {}) {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "oas-fakebin-")))
+  const bin = path.join(dir, "tartaros")
+  const explain = JSON.stringify({ confinement: { active: true, readonly: costs.map((note, i) => ({ path: `/p${i}`, held: true, note })) } })
+  writeFileSync(
+    bin,
+    [
+      "#!/bin/sh",
+      'case "$1" in',
+      '  --version|version) echo "tartaros 0.1.0-alpha.33 (fake)";;',
+      '  why) echo "write $3: denied (fake)";;',
+      `  explain) cat <<'JSON'\n${explain}\nJSON\n  ;;`,
+      '  run) while [ "$1" != "--" ]; do shift; done; shift',
+      ...(heldBy ? ['    if [ "$4" = oas-probe ]; then shift 4; for p do echo 1; done; exit 0; fi'] : []),
+      '    exec "$@";;',
+      "esac",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  )
+  return bin
+}
+
+test("an engine that lets a command write a protected path blocks commands in enforce", async () => {
+  const h = await harness("tartaros", { bin: fakeTartaros() })
+  try {
+    await assert.rejects(h.sh("echo hi"), /checking that it holds the protected paths: a command inside it could write .*\.opencode.* and \d+ more.*Command blocked/)
+    assert.equal((await h.hooks.rpc.handlers.status()).state, "blocked")
+    // The probe undid what it made.
+    assert.ok(!existsSync(path.join(h.project, ".opencode")))
+    assert.ok(!existsSync(path.join(h.project, ".git", "hooks", `.oas-probe`)))
+  } finally {
+    await h.cleanup?.()
+  }
+})
+
+test("what holding the protected paths costs reaches the status, the model and the log", async () => {
+  const cost = "nothing new can be created in /w (this host gives no mount namespace for a read-only bind); existing entries there stay writable"
+  const h = await harness("tartaros", { bin: fakeTartaros({ heldBy: true, costs: [cost, cost] }) })
+  try {
+    const status = await h.hooks.rpc.handlers.status()
+    assert.equal(status.state, "on", status.reason)
+    assert.deepEqual(status.costs, [cost])
+    assert.ok(h.tools.shell.description.endsWith(` On this host, ${cost}.`), h.tools.shell.description)
+  } finally {
+    await h.cleanup?.()
+  }
+})
+
+for (const engine of ["tartaros", "srt"]) {
+  test(`${engine}: holds every protected path, with no cost where a read-only bind or Seatbelt holds them`, { skip: skipFor(engine) }, async () => {
+    const h = await harness(engine)
+    try {
+      const status = await h.hooks.rpc.handlers.status()
+      assert.equal(status.state, "on", status.reason)
+      if (process.platform === "darwin" || engine === "srt") assert.deepEqual(status.costs, [])
+      else for (const cost of status.costs) assert.match(cost, /^nothing new can be created in /)
+    } finally {
+      await h.cleanup?.()
+    }
+  })
+}
